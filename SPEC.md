@@ -4,7 +4,7 @@
 > 版本：0.1.0
 > 日期：2026-12-17
 > 交付目录：`D:\Work\AiDev\DSH-Plugins\dsh-screenshot`（工作区外的独立目录，不改动 `D:\Work\AiDev\ZhiZaiWork`）
-> 包名：`@local/dsh-screenshot`
+> 包名：`@luorenjin/dsh-screenshot`（版本 `0.1.0`）
 > 目标运行时：DeepSeek Harness Desktop `0.3.0-rc.3`，Windows 10/11 x64，当前 profile：`desktop`
 
 ## 1. 目标与范围
@@ -190,7 +190,7 @@
 
 ```
 ┌──────────────────────── DSH Desktop 渲染进程 ─────────────────────────┐
-│ @local/dsh-screenshot/client (Cordis Client 插件)                      │
+│ @luorenjin/dsh-screenshot/client (Cordis Client 插件)                  │
 │  ├─ conversation.composer.dock 入口（主按钮 + 菜单）                    │
 │  ├─ shell.overlay 全局通知器                                           │
 │  ├─ plugins.bundle.config 设置页                                       │
@@ -200,7 +200,7 @@
                 │ ctx.connection.rpc.call               │ 公开 slot / 附件路由
                 │ 通道 /dsh-screenshot                   ▼
 ┌───────────────┴──────────────── DSH Host 进程 ────────────────────────┐
-│ @local/dsh-screenshot (Host Cordis 插件, Node/ESM, 无第三方依赖)         │
+│ @luorenjin/dsh-screenshot (Host Cordis 插件, Node/ESM, 无第三方依赖)     │
 │  ├─ ctx.connection.rpc.handle('/dsh-screenshot', ...) 鉴权 RPC          │
 │  ├─ HelperSupervisor：启动/守护/退出 companion，stdin/stdout NDJSON     │
 │  ├─ state.json（热键/上次模式/超长目录）                               │

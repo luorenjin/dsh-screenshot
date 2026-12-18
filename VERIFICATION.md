@@ -1,8 +1,8 @@
 # dsh-screenshot verification record
 
-Date: 2026-12-17 (Asia/Shanghai)  
+Date: 2026-12-17 (Asia/Shanghai); renamed to `@luorenjin/dsh-screenshot@0.1.0` and re-verified 2026-12-18 (Asia/Shanghai)  
 Runtime: DeepSeek Harness Desktop `0.3.0-rc.3`, Windows x64, profile `desktop`  
-Bundle: `@local/dsh-screenshot@0.1.0`
+Bundle: `@luorenjin/dsh-screenshot@0.1.0`
 
 > Honest status: the bundle is installed (`application: applied`), its Client slots are live and active, and its real native companion is running as a child managed by the DSH Host. Automated JS and native tests pass. **Computer Use access to the running DSH window timed out and was not granted, so the rendered UI, pointer/keyboard flows, and real attachment/IME/scroll-window acceptance were not visually inspected.** Items below that require the rendered desktop are marked Partial or Unverified and are not claimed as passed.
 
@@ -21,11 +21,11 @@ Build: `npm run build` succeeds. Native compiler: .NET Framework 4.x `csc.exe` (
 ## Live runtime evidence
 
 - `plugin_manager install_bundle` returned `application: "applied"`, `enabled: true`, no warnings.
-- `plugin_manager list_plugins` reported `include:dsh-screenshot` (`@local/dsh-screenshot`) `enabled: true`, `fiberPhase: "active"`.
+- After the rename, `npm run build:client` and `npm test` (24/24) passed again. The previous profile entry was removed, the workspace was installed as `@luorenjin/dsh-screenshot@0.1.0` (`application: "applied"`, no warnings), and `plugin_manager list_plugins` reported `include:dsh-screenshot` (`@luorenjin/dsh-screenshot`) `enabled: true`, `fiberPhase: "active"`. The native helper process was running.
 - `cordis_inspect` Client Slots reported active occupants:
   - `conversation.composer.dock`: `dsh-screenshot-entry` (order 50, active)
   - `shell.overlay`: `dsh-screenshot-notices` (order 50, active)
-  - `plugins.bundle.config`: key `@local/dsh-screenshot` (active)
+  - `plugins.bundle.config`: key `@luorenjin/dsh-screenshot` (active)
 - Real Host helper diagnostics (temporary diagnostic instrumentation, removed afterwards) showed: helper spawned from the copied temp path, `ready hotkey={"registered":true}`, initial `configured ok=true`; the process remained alive under `C:\Users\luorenjin\AppData\Local\Temp\dsh-screenshot\3700\dsh-screenshot-helper.exe`.
 - Live `state.json` exists at `C:\Users\luorenjin\.dsh\dsh-screenshot\state.json` with `hotkey: "Alt+A"`, default `oversizedDirectory`, `lastMode: "rectangle"`.
 - Disabling the row stopped the helper process and removed `%TEMP%\dsh-screenshot\3700`; enabling it relaunched a new helper copy and recreated the temp root. Client slot occupancy remained active after recomposition.

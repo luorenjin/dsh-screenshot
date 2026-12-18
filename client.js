@@ -1,5 +1,5 @@
 window.__ModuleLoader__.load({
-  id: '@local/dsh-screenshot',
+  id: '@luorenjin/dsh-screenshot',
   factory(require) {
     const React = require('react');
     const h = React.createElement;
@@ -1222,7 +1222,7 @@ function keyEventToAccelerator(event) {
         }, NoticeLayer));
         ctx.slots.inject('plugins.bundle.config', () => ctx.slots.register({
           name: 'plugins.bundle.config',
-          key: '@local/dsh-screenshot',
+          key: '@luorenjin/dsh-screenshot',
           locale: NS,
           inject: () => ({ runtime }),
         }, ConfigSlot));

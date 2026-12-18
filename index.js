@@ -1,4 +1,4 @@
-/** Host half of @local/dsh-screenshot. All capture work is delegated to the native companion. */
+/** Host half of @luorenjin/dsh-screenshot. All capture work is delegated to the native companion. */
 import { createScreenshotHost } from './src/host/plugin.js';
 
 export const inject = ['connection'];

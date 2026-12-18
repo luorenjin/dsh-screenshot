@@ -1,4 +1,4 @@
 - insert:
     - id: dsh-screenshot
-      name: '@local/dsh-screenshot'
+      name: '@luorenjin/dsh-screenshot'
       config: {}

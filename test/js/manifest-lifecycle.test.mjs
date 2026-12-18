@@ -10,7 +10,8 @@ const testRoot = path.join(root, 'test', '.tmp');
 
 test('bundle manifest declares DSH metadata, exports, icon, client and engine', () => {
   const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
-  assert.equal(pkg.name, '@local/dsh-screenshot');
+  assert.equal(pkg.name, '@luorenjin/dsh-screenshot');
+  assert.equal(pkg.version, '0.1.0');
   assert.equal(pkg.engines.dsh, '^0.3.0-rc.3');
   assert.equal(pkg.dsh.bundle.patch, './cordis.patch.yml');
   assert.equal(pkg.dsh.client.platform, 'web');
@@ -25,7 +26,7 @@ test('bundle manifest declares DSH metadata, exports, icon, client and engine', 
   }
   const patch = fs.readFileSync(path.join(root, 'cordis.patch.yml'), 'utf8');
   assert.match(patch, /id:\s*dsh-screenshot/);
-  assert.match(patch, /name:\s*'@local\/dsh-screenshot'/);
+  assert.match(patch, /name:\s*'@luorenjin\/dsh-screenshot'/);
 });
 
 test('icon is original SVG within the size limit and contains no active or raster content', () => {
@@ -54,7 +55,8 @@ test('zh and en locale dictionaries have identical keys and localized plugin met
 
 test('client module uses only React from the module table and exposes the three public slots', () => {
   const client = fs.readFileSync(path.join(root, 'client.js'), 'utf8');
-  assert.match(client, /window\.__ModuleLoader__\.load\(\{\s*id: '@local\/dsh-screenshot'/);
+  assert.match(client, /window\.__ModuleLoader__\.load\(\{\s*id: '@luorenjin\/dsh-screenshot'/);
+  assert.match(client, /name: 'plugins\.bundle\.config',\s*key: '@luorenjin\/dsh-screenshot'/);
   const requires = [...client.matchAll(/require\('([^']+)'\)/g)].map(match => match[1]);
   assert.deepEqual([...new Set(requires)], ['react']);
   assert.match(client, /conversation\.composer\.dock/);

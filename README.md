@@ -1,6 +1,6 @@
 # Desktop screenshots for DeepSeek Harness
 
-`@local/dsh-screenshot` is a user-triggered Windows desktop screenshot plugin for DeepSeek Harness Desktop `0.3.0-rc.3`. It adds a compact screenshot button below the chat composer, a native global hotkey (default `Alt+A`), a native annotation editor, scrolling capture, and safe attachment delivery into the current conversation composer. It never sends messages, invokes a model, or uploads images.
+`@luorenjin/dsh-screenshot@0.1.0` is a user-triggered Windows desktop screenshot plugin for DeepSeek Harness Desktop `0.3.0-rc.3`. It adds a compact screenshot button below the chat composer, a native global hotkey (default `Alt+A`), a native annotation editor, scrolling capture, and safe attachment delivery into the current conversation composer. It never sends messages, invokes a model, or uploads images.
 
 中文简介：本插件在当前 DSH 桌面端提供“聊天输入区下方截图入口 + 全局快捷键（默认 Alt+A）+ 原生标注编辑器 + 长截屏 + 剪贴板与输入区附件交付”。只由用户主动触发，不注册任何模型工具，不自动发送消息，不上传图片。
 
