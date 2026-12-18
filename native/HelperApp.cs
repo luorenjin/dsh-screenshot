@@ -38,6 +38,8 @@ namespace DshScreenshot
         public SelectionOverlayForm Overlay;
         public AnnotationEditorForm Editor;
         public LongControlsForm Bar;
+        public LongPreviewForm Preview;
+        public bool PreviewUnavailable;
         public Thread Worker;
         public Bitmap LongInitial;
         public Rectangle LongRegion;
@@ -580,6 +582,67 @@ namespace DshScreenshot
             try { bar.CloseSilently(); bar.Dispose(); } catch { }
         }
 
+        private void CloseLongPreview(CaptureSession s)
+        {
+            LongPreviewForm preview = s.Preview;
+            s.Preview = null;
+            if (preview == null) return;
+            try { preview.Close(); preview.Dispose(); } catch { }
+        }
+
+        private void UpdateLongPreview(CaptureSession s, Bitmap previewImage, int viewTop, int viewHeight, int totalHeight)
+        {
+            if (previewImage == null) return;
+            if (session != s || s.State != "long" || s.CancelRequested || s.PreviewUnavailable)
+            {
+                previewImage.Dispose();
+                return;
+            }
+            if (s.Preview == null || s.Preview.IsDisposed)
+            {
+                LongPreviewForm created = new LongPreviewForm();
+                Rectangle avoid = (s.Bar != null && !s.Bar.IsDisposed) ? s.Bar.Bounds : Rectangle.Empty;
+                created.PositionNear(s.LongRegion, s.MonitorBounds, avoid);
+                try { created.CreateControl(); } catch { }
+                if (created.Bounds.IntersectsWith(s.LongRegion) && !created.ExcludedFromCapture)
+                {
+                    // We cannot let a visible preview be sampled into the manual/auto frames.
+                    try { created.Dispose(); } catch { }
+                    previewImage.Dispose();
+                    s.PreviewUnavailable = true;
+                    return;
+                }
+                try { created.Show(); }
+                catch
+                {
+                    try { created.Dispose(); } catch { }
+                    previewImage.Dispose();
+                    s.PreviewUnavailable = true;
+                    return;
+                }
+                s.Preview = created;
+            }
+            s.Preview.UpdatePreview(previewImage, viewTop, viewHeight, totalHeight);
+        }
+
+        private void PostAutoPreview(CaptureSession s, LongCaptureAccumulator acc)
+        {
+            Bitmap image = null;
+            try { image = acc.BuildPreview(LongPreviewForm.PreviewMaxWidth, LongPreviewForm.PreviewMaxHeight); } catch { image = null; }
+            if (image == null) return;
+            int viewTop = acc.ViewportTop, viewHeight = acc.FrameHeight, totalHeight = acc.TotalHeight;
+            PostToUi(delegate { UpdateLongPreview(s, image, viewTop, viewHeight, totalHeight); });
+        }
+
+        private void PostManualPreview(CaptureSession s, ManualLongAccumulator acc)
+        {
+            Bitmap image = null;
+            try { image = acc.BuildPreview(LongPreviewForm.PreviewMaxWidth, LongPreviewForm.PreviewMaxHeight); } catch { image = null; }
+            if (image == null) return;
+            int viewTop = acc.ViewportTop, viewHeight = acc.FrameHeight, totalHeight = acc.TotalHeight;
+            PostToUi(delegate { UpdateLongPreview(s, image, viewTop, viewHeight, totalHeight); });
+        }
+
         private void ShowLongPreparing(CaptureSession s)
         {
             if (session != s || s.State != "long") return;
@@ -728,6 +791,8 @@ namespace DshScreenshot
             if (session != s || s.State != "long" || s.CancelConfirmPending) return;
             if (s.LongStarted && !s.LongWorkerDone) return;
             CloseLongBar(s);
+            CloseLongPreview(s);
+            s.PreviewUnavailable = false;
             if (s.LongInitial != null) { try { s.LongInitial.Dispose(); } catch { } s.LongInitial = null; }
             s.LongStarted = false;
             s.LongManual = false;
@@ -784,6 +849,7 @@ namespace DshScreenshot
             {
                 s.CancelConfirmPending = false;
                 CloseLongBar(s);
+                CloseLongPreview(s);
                 if (s.LongWorkerDone || !s.LongStarted) CompleteCancel(s, false);
                 // Otherwise the worker observes CancelRequested and finishes through FinishLongCancelled/FinishLongSuccess.
             }
@@ -876,6 +942,7 @@ namespace DshScreenshot
             try
             {
                 acc = new LongCaptureAccumulator(initial, limits);
+                PostAutoPreview(s, acc);
                 bool barOverlaps = false, barExcluded = false;
                 try
                 {
@@ -950,6 +1017,7 @@ namespace DshScreenshot
                         s.LongCapturedHeight = total;
                         string progress = CapturedProgress(screens, total);
                         PostToUi(delegate { if (s.Bar != null && !s.Bar.IsDisposed) s.Bar.UpdateProgress(progress, true); });
+                        PostAutoPreview(s, acc);
                     }
                     else
                     {
@@ -1015,6 +1083,7 @@ namespace DshScreenshot
             try
             {
                 acc = new ManualLongAccumulator(initial, limits);
+                PostManualPreview(s, acc);
                 DateTime started = DateTime.UtcNow;
                 bool timeLimit = false;
                 int unmatchedStreak = 0;
@@ -1049,6 +1118,7 @@ namespace DshScreenshot
                         s.LongCapturedHeight = acc.TotalHeight;
                         string progress = ManualProgress(screens, acc.TotalHeight);
                         PostToUi(delegate { if (s.Bar != null && !s.Bar.IsDisposed) s.Bar.UpdateProgress(progress, true); });
+                        PostManualPreview(s, acc);
                     }
                     if (acc.LimitReached) break;
                     Thread.Sleep(95);
@@ -1112,6 +1182,7 @@ namespace DshScreenshot
             s.FinishRequested = false;
             s.CancelConfirmPending = false;
             s.ResumeEvent.Set();
+            CloseLongPreview(s);
             string title, guidance;
             if (code == "LONG_NO_SCROLL")
             {
@@ -1142,6 +1213,7 @@ namespace DshScreenshot
             if (s.CancelRequested) { stitched.Dispose(); CompleteCancel(s, true); return; }
             s.LongWorkerDone = true;
             CloseLongBar(s);
+            CloseLongPreview(s);
             OpenEditor(s, stitched, false, warning);
         }
 
@@ -1156,6 +1228,7 @@ namespace DshScreenshot
             if (s.Overlay != null) { try { SelectionOverlayForm ov = s.Overlay; s.Overlay = null; ov.CloseSilently(); ov.Dispose(); } catch { } }
             if (s.Editor != null) { try { s.Editor.CancelSession(); } catch { } }
             if (s.Bar != null) { try { LongControlsForm bar = s.Bar; s.Bar = null; bar.CloseSilently(); bar.Dispose(); } catch { } }
+            CloseLongPreview(s);
             if (s.Frozen != null) { try { s.Frozen.Dispose(); } catch { } s.Frozen = null; }
             if (s.LongInitial != null) { try { s.LongInitial.Dispose(); } catch { } s.LongInitial = null; }
             if (NativeMethods.IsWindow(s.ForegroundBefore)) { try { ForceForeground(s.ForegroundBefore); } catch { } }
@@ -1289,6 +1362,7 @@ namespace DshScreenshot
             if (s.Overlay != null) { try { SelectionOverlayForm ov = s.Overlay; s.Overlay = null; ov.CloseSilently(); ov.Dispose(); } catch { } }
             if (s.Editor != null) { try { s.Editor.CancelSession(); } catch { } }
             if (s.Bar != null) { try { LongControlsForm bar = s.Bar; s.Bar = null; bar.CloseSilently(); bar.Dispose(); } catch { } }
+            CloseLongPreview(s);
             if (s.Frozen != null) { try { s.Frozen.Dispose(); } catch { } s.Frozen = null; }
             if (s.LongInitial != null) { try { s.LongInitial.Dispose(); } catch { } s.LongInitial = null; }
             if (restoreDsh) RestoreDshWindow();

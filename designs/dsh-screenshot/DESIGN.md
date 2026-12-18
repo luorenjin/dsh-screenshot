@@ -185,4 +185,30 @@ AnnotationEditorForm (full monitor, borderless, topmost, backdrop #1C1E22)
 
 - `--layout-selftest` 新增：长图导航位于底栏上方、超长预告文本与目录 tooltip、滚到底时 imageBottom=640 < dockTop=650、滚动卡全部阶段（含选择手动/自动、手动完成）的标题/按钮/回调/键盘路径/全局钩子/确认与恢复、全屏选区回退贴边。
 - `--selftest` 新增手动双向拼接：向上 prepend、向下 append、回滚不重复，以及 blank frame 与 lost-overlap 的区分（`FramesDiffer`）。
+
+## 10. 长截屏实时预览 v1.3
+
+触发：用户反馈“需要一边滚动一边实时预览，方便判断是否截取完整”。
+
+目标：在采集期间持续显示**已经拼接出来的完整长图**，而不是只显示高度数字；不抢焦点、不打断滚轮/键盘操作、不污染截图结果。
+
+### 10.1 浮层与视觉
+
+- 独立顶层窗 `LongPreviewForm`，360×580px（DPI 缩放），圆角 14px、Surface 底、SurfaceBorder 描边，与状态卡和编辑器同一套色板；`ShowWithoutActivation=true` + `WS_EX_NOACTIVATE|WS_EX_TOOLWINDOW`，不激活、不抢焦点。
+- 顶部左侧标题“实时预览”，右侧小字“蓝框为当前视口”；内容区 Stage 底。预览图像保持比例 fit 到内容区（高或宽触界），居中显示；内容区为空时显示“等待拼接画面…”。
+- 当前视口以半透明主蓝填充 + PrimaryBorder 描边覆盖在缩略图上；它映射真实累计视口位置，随滚动/自动推进移动。初帧时框覆盖整图，随着向上/向下补齐逐步缩小并移动。
+- 预览缩略图上限 640×1040，只在小位图上绘制所有条带（按源 Y 边界一次映射，避免每帧 Compose 全尺寸位图）；每次新增条带/初始化后生成，更新时替换并释放旧位图。
+
+### 10.2 位置与防污染
+
+- 优先放在选区外：右侧→左侧（与选区顶对齐、夹在屏幕内）→选区下方→上方→角落；所有候选都必须避开状态卡且完全位于当前显示器。无外部空间时选择内部角落，由 `WDA_EXCLUDEFROMCAPTURE` 保证预览不进入截取画面。
+- `LongPreviewForm.ExcludedFromCapture` 在 `OnHandleCreated` 立即检查；若预览与选区相交且系统不支持排除，则本次采集不显示预览（`PreviewUnavailable`），不让预览遮挡或进入截图帧。当前环境实测 `ExcludedFromCapture=true`。
+- 预览生命周期仅在采集开始（手动/自动）后出现；准备选择方式时不出现，生成中保留；取消、错误、重新框选或 `FinishLongSuccess` 时立即关闭。取消/错误/成功后的迟到预览位图在 UI 入口检查 `session==s && State=="long" && !CancelRequested` 后 Dispose，不创建迟到窗口。
+- 预览窗不拦截鼠标/键盘事件（非激活），滚动和按键仍交给目标应用。
+
+### 10.3 自动化证据
+
+- `--selftest`：`auto_preview_builder_bounded_and_viewport_tracked`（92×160，ViewportTop=TotalHeight−FrameHeight）、`manual_preview_builder_bounded_and_viewport_tracked`（90×200，ViewportTop=360）通过。
+- `--layout-selftest`：`long_live_preview_placed_outside_and_renders` 通过：预览 `{X=1210,Y=180,Width=360,Height=580}` 位于选区右侧且避开状态卡，DrawToBitmap 成功；本机实测 `ExcludedFromCapture=true`。
+- 实际截图预览窗体已用真实 876×3217 长图在 96 DPI 下渲染检查：全图缩略与蓝色视口框正常。
 - 真实鼠标/键盘体验与视觉对比度仍需在桌面会话中复核；无 CUA 授权时不得把自动化状态检查等同于完整真机验收。

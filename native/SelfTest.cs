@@ -331,6 +331,13 @@ namespace DshScreenshot
                             }
                             AddCheck(r, "matcher_composed_content_continuous", contentOk, null);
                         }
+                        using (Bitmap preview = acc.BuildPreview(130, 160))
+                        {
+                            bool previewOk = preview != null && preview.Width > 0 && preview.Height > 0 && preview.Width <= 130 && preview.Height <= 160
+                                && acc.ViewportTop == acc.TotalHeight - acc.FrameHeight && acc.FrameHeight == fh;
+                            AddCheck(r, "auto_preview_builder_bounded_and_viewport_tracked", previewOk,
+                                preview == null ? "null" : preview.Width + "x" + preview.Height);
+                        }
                     }
                     using (Bitmap initial = Crop(source, 0, 0, 260, fh))
                     using (Bitmap fixedHeaderFrame = Crop(source, 0, 120, 260, fh))
@@ -389,6 +396,13 @@ namespace DshScreenshot
                                 if (c.ToArgb() != expected.ToArgb()) contentOk = false;
                             }
                             AddCheck(r, "manual_matcher_composed_has_contiguous_top_and_bottom", contentOk, "composed=" + composed.Width + "x" + composed.Height);
+                        }
+                        using (Bitmap preview = acc.BuildPreview(130, 200))
+                        {
+                            bool previewOk = preview != null && preview.Width > 0 && preview.Height > 0 && preview.Width <= 130 && preview.Height <= 200
+                                && acc.ViewportTop == 360 && acc.FrameHeight == fh && acc.TotalHeight == 580;
+                            AddCheck(r, "manual_preview_builder_bounded_and_viewport_tracked", previewOk,
+                                preview == null ? "null" : preview.Width + "x" + preview.Height + " viewportTop=" + acc.ViewportTop);
                         }
                     }
                     using (Bitmap initial = Crop(source, 0, 300, 260, fh))
@@ -571,6 +585,33 @@ namespace DshScreenshot
                     Application.DoEvents();
                     form.Close();
                     Application.DoEvents();
+                }
+                {
+                    Rectangle selection = new Rectangle(300, 180, 900, 520);
+                    Rectangle monitor = new Rectangle(0, 0, 1920, 1080);
+                    Rectangle avoid = new Rectangle(390, 708, 720, 102);
+                    using (LongPreviewForm preview = new LongPreviewForm())
+                    {
+                        preview.PositionNear(selection, monitor, avoid);
+                        bool placed = monitor.Contains(preview.Bounds) && !preview.Bounds.IntersectsWith(selection) && !preview.Bounds.IntersectsWith(avoid);
+                        preview.Opacity = 0.01;
+                        preview.Show();
+                        Application.DoEvents();
+                        using (Bitmap snapshot = MakePattern(180, 520, 36))
+                        using (Bitmap copy = new Bitmap(snapshot))
+                        {
+                            preview.UpdatePreview(copy, 60, 180, 520);
+                            Application.DoEvents();
+                            bool has = preview.HasPreviewForTest && preview.Visible && preview.Width >= 280 && preview.Height >= 400;
+                            using (Bitmap shot = new Bitmap(preview.Width, preview.Height))
+                            {
+                                preview.DrawToBitmap(shot, new Rectangle(0, 0, preview.Width, preview.Height));
+                            }
+                            AddCheck(report, "long_live_preview_placed_outside_and_renders", placed && has, "preview=" + preview.Bounds + " selection=" + selection + " avoid=" + avoid);
+                        }
+                        preview.Close();
+                        Application.DoEvents();
+                    }
                 }
                 {
                     bool splittable, narrowSplittable;

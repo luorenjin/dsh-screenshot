@@ -138,6 +138,39 @@ namespace DshScreenshot
         }
     }
 
+    internal static class LongPreviewRender
+    {
+        public static Bitmap Build(int width, int totalHeight, int maxWidth, int maxHeight, List<Bitmap> bands)
+        {
+            if (width <= 0 || totalHeight <= 0 || bands == null || bands.Count == 0) return null;
+            double scale = Math.Min((double)maxWidth / width, (double)maxHeight / totalHeight);
+            if (scale > 1.0) scale = 1.0;
+            int destW = Math.Max(1, (int)Math.Round(width * scale));
+            int destH = Math.Max(1, (int)Math.Round(totalHeight * scale));
+            double scaleY = (double)destH / totalHeight;
+            Bitmap result = new Bitmap(destW, destH, PixelFormat.Format32bppArgb);
+            using (Graphics g = Graphics.FromImage(result))
+            {
+                g.CompositingMode = CompositingMode.SourceCopy;
+                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                g.PixelOffsetMode = PixelOffsetMode.Half;
+                int sourceY = 0;
+                int destinationY = 0;
+                for (int i = 0; i < bands.Count; i++)
+                {
+                    Bitmap band = bands[i];
+                    int nextSourceY = sourceY + band.Height;
+                    int nextDestinationY = (int)Math.Round(nextSourceY * scaleY);
+                    int bandDestH = Math.Max(1, nextDestinationY - destinationY);
+                    g.DrawImage(band, new Rectangle(0, destinationY, destW, bandDestH), new Rectangle(0, 0, band.Width, band.Height), GraphicsUnit.Pixel);
+                    sourceY = nextSourceY;
+                    destinationY = nextDestinationY;
+                }
+            }
+            return result;
+        }
+    }
+
     public sealed class LongCaptureAccumulator : IDisposable
     {
         private readonly int width;
@@ -174,6 +207,16 @@ namespace DshScreenshot
         }
 
         public int MaxHeight { get { return maxHeight; } }
+        public int FrameHeight { get { return height; } }
+        public int ViewportTop { get { return Math.Max(0, TotalHeight - height); } }
+
+        public Bitmap BuildPreview(int maxWidth, int maxHeight)
+        {
+            List<Bitmap> bands = new List<Bitmap>(strips.Count + 1);
+            bands.Add(initialFrame);
+            bands.AddRange(strips);
+            return LongPreviewRender.Build(width, TotalHeight, maxWidth, maxHeight, bands);
+        }
 
         public int AddFrame(Bitmap current)
         {
@@ -288,6 +331,17 @@ namespace DshScreenshot
 
         public int MaxHeight { get { return maxHeight; } }
         public int ViewTop { get { return viewTop; } }
+        public int ViewportTop { get { return Math.Max(0, Math.Min(TotalHeight - height, viewTop - minTop)); } }
+        public int FrameHeight { get { return height; } }
+
+        public Bitmap BuildPreview(int maxWidth, int maxHeight)
+        {
+            List<Bitmap> bands = new List<Bitmap>(topStrips.Count + bottomStrips.Count + 1);
+            for (int i = topStrips.Count - 1; i >= 0; i--) bands.Add(topStrips[i]);
+            bands.Add(initialFrame);
+            bands.AddRange(bottomStrips);
+            return LongPreviewRender.Build(width, TotalHeight, maxWidth, maxHeight, bands);
+        }
 
         private Bitmap CloneCurrent(Bitmap current)
         {

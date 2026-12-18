@@ -1,6 +1,6 @@
 # dsh-screenshot verification record
 
-Date: 2026-12-17 (Asia/Shanghai); renamed and re-verified 2026-12-18; long-capture UX v1.1 and manual up/down scrolling v1.2 implemented and automated checks passed 2026-12-18 (Asia/Shanghai)  
+Date: 2026-12-17 (Asia/Shanghai); renamed and re-verified 2026-12-18; long-capture UX v1.1, manual up/down v1.2, layout hotfix v1.2.1 and live preview v1.3 implemented and automated checks passed 2026-12-18 (Asia/Shanghai)  
 Runtime: DeepSeek Harness Desktop `0.3.0-rc.3`, Windows x64, profile `desktop`  
 Bundle: `@luorenjin/dsh-screenshot@0.1.0`
 
@@ -11,12 +11,12 @@ Bundle: `@luorenjin/dsh-screenshot@0.1.0`
 | Suite | Result | Coverage |
 |---|---|---|
 | `npm test` (Node test runner) | 24/24 passed | accelerator parsing/recording, settings/DshHome/path probes/filenames, safe budget and slice planning, artifact containment/size/SHA-256/slice ordering, Host RPC state machine with a real spawned fake helper (start, captureStarted, completed, artifact bytes, ack idempotency, busy, failures, hotkey persist/conflict, directory validation), cleanup of stale temp directories, atomic state store, manifest/exports/icon/locale parity, no model tools or network APIs |
-| Native `--selftest` | 28/28 checks passed | hotkey parser, circle alpha (corners 0, center 255, antialiased edge), circle annotation clipping + alpha restoration, PNG encode/decode roundtrip (alpha and opaque), all eight annotation kinds flattened, mosaic block effect, blur effect, Chinese/multiline text rasterization, numbered marker, snapshot undo/redo/clear, slicing budgets/overlap/hash/rewrites, TOO_MANY_TILES, UNSPLITABLE_WIDTH, unique save filename suffix, synthetic constant/nonconstant shift, tail duplicate/no-scroll, fixed-header simulation, composed continuous content, manual up/down bidirectional stitching (prepend top, append bottom, no duplicate on scroll-back, lost-overlap detection) |
+| Native `--selftest` | 30/30 checks passed | hotkey parser, circle alpha (corners 0, center 255, antialiased edge), circle annotation clipping + alpha restoration, PNG encode/decode roundtrip (alpha and opaque), all eight annotation kinds flattened, mosaic block effect, blur effect, Chinese/multiline text rasterization, numbered marker, snapshot undo/redo/clear, slicing budgets/overlap/hash/rewrites, TOO_MANY_TILES, UNSPLITABLE_WIDTH, unique save filename suffix, synthetic constant/nonconstant shift, tail duplicate/no-scroll, fixed-header simulation, composed continuous content, manual up/down bidirectional stitching (prepend top, append bottom, no duplicate on scroll-back, lost-overlap detection), auto/manual preview builders and viewport tracking |
 | Native clipboard check (`--clipboard-selftest`) | passed | PNG custom format present and byte-exact, `Format17`/DIBV5 present, Bitmap format present; previous clipboard attempted to be restored |
 | `node test/native/helper-protocol.mjs` | passed | real compiled helper: ready, invalid hotkey rejected, hotkey switch, invalid network folder rejected, shutdown exits, re-registering same combination after shutdown proves release |
 | Native helper window audit (`node test/native/helper-window-audit.mjs`) | passed | ready helper process has `MainWindowHandle=0` and empty title; no accidental blank message-pump window |
 
-Build: `npm run build` succeeds. Native compiler: .NET Framework 4.x `csc.exe` (C# 5), one unsigned WinForms/GDI+ exe (about 154 KiB after the v1.2 manual scrolling mode).
+Build: `npm run build` succeeds. Native compiler: .NET Framework 4.x `csc.exe` (C# 5), one unsigned WinForms/GDI+ exe (about 165 KiB after the v1.3 live preview).
 
 ## Live runtime evidence
 
@@ -203,3 +203,27 @@ User reported after the first long-capture selection that the top-left Start but
 - **Final live build:** helper exe 159,232 bytes, SHA-256 `8EAC315D7C4272F09E55075B8E477CACB2A7CDED912EFC71F04C67E9E32BE466`; after disable/re-enable through `plugin_manager`, helper PID 20012 (parent 16940) runs the matching copy from `%TEMP%\dsh-screenshot\16940\dsh-screenshot-helper.exe`, responding with `MainWindowHandle=0` and empty title; `include:dsh-screenshot` is active. This supersedes the earlier v1.2 158,208-byte/PID-5328 evidence.
 
 **Still unverified:** literal mouse drag on the live DSH window and viewing the popup on the real desktop session (CUA approval timed out). The in-process render was produced by the same compiled WinForms form at the same DPI and reproduced the exact bug before the fix, but the user should re-try the first selection to confirm the desktop popup now.
+
+## Seventh round: live stitched preview v1.3
+
+User asked for a real-time preview while scrolling to judge whether the capture is complete. Implemented for both manual up/down and automatic downward capture.
+
+### Implemented
+
+- **New `LongPreviewForm`** (`native/LongPreview.cs`): non-activating topmost window 360×580 at 96 DPI (DPI-scaled), rounded Surface panel, title “实时预览” and “蓝框为当前视口”. It draws the entire stitched image scaled to fit the content area and overlays a semi-transparent blue viewport band at the current position. `ShowWithoutActivation=true`, `WS_EX_NOACTIVATE|WS_EX_TOOLWINDOW`; it never takes focus or intercepts scrolling. `WDA_EXCLUDEFROMCAPTURE` is set in `OnHandleCreated`; this environment returned `ExcludedFromCapture=true`.
+- **Live source data:** both accumulators now expose `ViewportTop`, `FrameHeight` and `BuildPreview(maxWidth,maxHeight)`. `LongPreviewRender` maps every source band to cumulative rounded Y boundaries on one small bitmap (≤640×1040, aspect preserved, HighQualityBicubic), so no full-size Compose is repeated. Auto viewport top is `TotalHeight−FrameHeight`; manual top is `viewTop−minTop` clipped to the captured range.
+- **Update loop:** the worker posts an initial preview immediately after creating the accumulator, then a fresh preview after every newly added strip alongside the text progress update. UI ownership transfers to `LongPreviewForm.UpdatePreview`, which disposes the previous bitmap and invalidates. `UpdateLongPreview` rejects late previews unless `session==s && State=="long" && !CancelRequested && !PreviewUnavailable`, preventing a preview window from opening after the editor/cancel.
+- **Placement / contamination:** `PositionNear(selection, monitor, avoidCard)` tries outside right → left → below → above → corners and rejects candidates intersecting the selection or the status card. If no outside space exists it uses inside corners only when WDA exclusion succeeds; if overlap and exclusion is unavailable it sets `PreviewUnavailable` and skips preview rather than sampling the panel into the image. Lifecycle closes it on cancel, error, reselect, and immediately before opening the editor after success; it stays visible during the brief generating state.
+- **Visual check:** rendered the preview form with the real user-provided 876×3217 long screenshot in-process at 96 DPI. Preview `{X=1210,Y=180,W=360,H=580}` appears to the right of the example selection, entire thumbnail fits, blue viewport band visible around the current part. Screenshot was inspected; temp probe files removed.
+
+### v1.3 automated evidence
+
+- Native `--selftest`: **30/30** passed; new checks `auto_preview_builder_bounded_and_viewport_tracked` (92×160, ViewportTop=TotalHeight−FrameHeight) and `manual_preview_builder_bounded_and_viewport_tracked` (90×200, viewportTop=360).
+- `--layout-selftest`: **11/11** passed; new `long_live_preview_placed_outside_and_renders` confirmed `{X=1210,Y=180,W=360,H=580}`, no intersection with selection `{300,180,900,520}` or card `{390,708,720,102}`, preview bitmap set and DrawToBitmap succeeded. Existing first-frame button-bound check still passes.
+- JS `npm test`: 24/24; `--focus-selftest`: 2/2; helper protocol and window audit passed.
+- Final build: `bin/win-x64/dsh-screenshot-helper.exe` = 168,448 bytes, SHA-256 `241C86AF99D1B849D82706691488A4F88E825366F8346E6B58745F7E27E5E354`.
+- Live profile after disable/re-enable: helper PID 1344 (parent 16940) at `%TEMP%\dsh-screenshot\16940\dsh-screenshot-helper.exe`, SHA-256 equals workspace build, responding, `MainWindowHandle=0`, empty title; `include:dsh-screenshot` active.
+
+### v1.3 not yet visually verified
+
+- Live DSH mouse-wheel session with preview updating in sync (pixel-level perceived latency), preview placement over a real selection, and WDA exclusion of the live preview while scrolling. CUA access to the DSH window still times out; the preview was rendered in-process with the real screenshot and the worker update path was source/state reviewed and covered by builder/UI-form selftests only.
