@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { cleanupStaleTempRoots, AtomicJsonStore, isProcessAlive } from '../../src/host/state-store.js';
+import { inject } from '../../index.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 const testRoot = path.join(root, 'test', '.tmp');
@@ -27,6 +28,9 @@ test('bundle manifest declares DSH metadata, exports, icon, client and engine', 
   const patch = fs.readFileSync(path.join(root, 'cordis.patch.yml'), 'utf8');
   assert.match(patch, /id:\s*dsh-screenshot/);
   assert.match(patch, /name:\s*'@luorenjin\/dsh-screenshot'/);
+  // rc.4 requires the WebServer provider for connection.rpc.handle; injecting only connection
+  // starts the plugin too early and leaves the client on RPC_DISCONNECTED.
+  assert.deepEqual([...inject].sort(), ['connection', 'webServer']);
 });
 
 test('icon is original SVG within the size limit and contains no active or raster content', () => {

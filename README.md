@@ -1,6 +1,6 @@
 # Desktop screenshots for DeepSeek Harness
 
-`@luorenjin/dsh-screenshot@0.1.0` is a user-triggered Windows desktop screenshot plugin for DeepSeek Harness Desktop `0.3.0-rc.3`. It adds a compact screenshot button below the chat composer, a native global hotkey (default `Alt+A`), a native annotation editor, scrolling capture, and safe attachment delivery into the current conversation composer. It never sends messages, invokes a model, or uploads images.
+`@luorenjin/dsh-screenshot@0.1.0` is a user-triggered Windows desktop screenshot plugin for DeepSeek Harness Desktop `0.3.0-rc.3` / `0.3.0-rc.4`. It adds a compact screenshot button below the chat composer, a native global hotkey (default `Alt+A`), a native annotation editor, scrolling capture, and safe attachment delivery into the current conversation composer. It never sends messages, invokes a model, or uploads images.
 
 中文简介：本插件在当前 DSH 桌面端提供“聊天输入区下方截图入口 + 全局快捷键（默认 Alt+A）+ 原生标注编辑器 + 长截屏 + 剪贴板与输入区附件交付”。只由用户主动触发，不注册任何模型工具，不自动发送消息，不上传图片。
 
@@ -48,7 +48,7 @@ In DeepSeek Harness, open **Plugins → Add plugin**, choose this directory, or 
 - Scrolling capture is heuristic image alignment, not a DOM export; automatic mode only scrolls down, manual mode follows your mouse wheel up or down, and neither scrolls left/right or sends keyboard PageDown. Manual captures need successive frames to keep some overlap; scroll slowly.
 - Native selection/editor artwork is custom-painted; basic DPI awareness is enabled, but full screen-reader support for the custom canvas is not promised.
 - The helper is unsigned (local/self-use build).
-- DSH version `0.3.0-rc.3` was the only tested runtime. Re-run acceptance after upgrading.
+- DSH versions `0.3.0-rc.3` and `0.3.0-rc.4` were tested. Re-run acceptance after upgrading. On rc.4 the Host plugin must declare `webServer` alongside `connection` in its injected services, because RPC channel registration is mounted through the WebServer provider.
 
 ## Verification
 

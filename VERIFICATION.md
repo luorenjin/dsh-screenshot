@@ -1,7 +1,7 @@
 # dsh-screenshot verification record
 
-Date: 2026-12-17 (Asia/Shanghai); renamed and re-verified 2026-12-18; long-capture UX v1.1, manual up/down v1.2, layout hotfix v1.2.1, live preview v1.3, reverse-scroll dedupe v1.4 and select-tool label clarification v1.5 implemented and automated checks passed 2026-12-18 (Asia/Shanghai)  
-Runtime: DeepSeek Harness Desktop `0.3.0-rc.3`, Windows x64, profile `desktop`  
+Date: 2026-12-17 (Asia/Shanghai); renamed and re-verified 2026-12-18; long-capture UX v1.1, manual up/down v1.2, layout hotfix v1.2.1, live preview v1.3, reverse-scroll dedupe v1.4, select-tool label clarification v1.5 and DSH rc.4 RPC compatibility v1.6 implemented and automated checks passed 2026-12-18 (Asia/Shanghai)  
+Runtime: DeepSeek Harness Desktop `0.3.0-rc.3` (original), auto-updated to `0.3.0-rc.4` on 2026-12-18; Windows x64, profile `desktop`  
 Bundle: `@luorenjin/dsh-screenshot@0.1.0`
 
 > Honest status: the bundle is installed (`application: applied`), its Client slots are live and active, and its real native companion is running as a child managed by the DSH Host. Automated JS and native tests pass. **Computer Use access to the running DSH window timed out and was not granted, so the rendered UI, pointer/keyboard flows, and real attachment/IME/scroll-window acceptance were not visually inspected.** Items below that require the rendered desktop are marked Partial or Unverified and are not claimed as passed.
@@ -277,3 +277,13 @@ User asked whether the first toolbar “↖” button was a broken arrow tool an
 - Docs updated: README editor bullet explains select/move vs arrow; DESIGN section 3 names the select tool with text label. 
 - Final build: native exe 178,176 bytes SHA-256 `ABCB50A9DAFF4865E1678DCAFD1AF445088AF04161386516E8649EDDFCECAB50`; JS 24/24, native 32/32, layout 13/13. Focus selftest passed 2/2 on rerun after one transient desktop-focus failure while other apps were active.
 - Live helper after disable/re-enable: PID 20568 (parent 16940), responding, `MainWindowHandle=0`, empty title, hash matches workspace. `include:dsh-screenshot` active.
+
+## Tenth round: DSH 0.3.0-rc.4 RPC compatibility hotfix v1.6
+
+User reported “截屏服务连接中断”. Investigation on 2026-12-18 18:01:
+
+- DSH had auto-updated from `0.3.0-rc.3` to `0.3.0-rc.4` (app updated 17:17, new host PID 22596; runtime version via `cordis_inspect` = `0.3.0-rc.4`).
+- `plugin_manager list_plugins` showed `include:dsh-screenshot` with `enabled:true`, **`fiberPhase:"failed"`**, diagnostic **`connection: RPC channels require a WebServer`**. No `dsh-screenshot-helper.exe` process existed, so the client had no registered `/dsh-screenshot` RPC channel and surfaced `RPC_DISCONNECTED` (截屏服务连接中断).
+- Root cause in rc.4: `dsh-client-connection` `HostConnectionService.register()` calls `owner.get("webServer")` and now throws if the service is not yet available (source line: “if (webServer === void 0) throw new Error("connection: RPC channels require a WebServer")”). The plugin's `index.js` only exported `inject = ['connection']`, so its effect ran before `webServer` was registered. The rc.4 timeline plugin demonstrates the new required pattern: `ctx.inject(["connection","webServer"],...)` before calling `connection.rpc.handle`.
+- **Fix:** `index.js` now exports `inject = ['connection', 'webServer']`; Cordis waits for both providers before applying, and `ctx.connection.rpc.handle` registers the `/dsh-screenshot` channel. Added a manifest regression assertion in `test/js/manifest-lifecycle.test.mjs` that exported `inject` equals `['connection','webServer']`; `npm test` 24/24 passed. README runtime range/notes updated to rc.3 and rc.4. No helper/native behavior changed.
+- **Live verification:** disabled/re-enabled `include:dsh-screenshot` via `plugin_manager`; `list_plugins` now reports `enabled:true`, **`fiberPhase:"active"`**, no diagnostic. A new helper process spawned: PID 11360, parent 22596 (new Host), path `%TEMP%\dsh-screenshot\22596\dsh-screenshot-helper.exe`, 178,176 bytes SHA-256 `ABCB50A9DAFF4865E1678DCAFD1AF445088AF04161386516E8649EDDFCECAB50`, responding, `MainWindowHandle=0`, empty title. Client Slots confirm `plugins.bundle.config` occupant `@luorenjin/dsh-screenshot` active. `git status` clean after committing the fix.
