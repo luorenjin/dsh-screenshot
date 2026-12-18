@@ -42,6 +42,7 @@ namespace DshScreenshot
         public Bitmap LongInitial;
         public Rectangle LongRegion;
         public bool LongStarted;
+        public bool LongManual;
         public bool LongWorkerDone;
         public bool CancelConfirmPending;
         public bool PausedBeforeConfirm;
@@ -534,6 +535,7 @@ namespace DshScreenshot
                 s.LongInitial = initial;
                 s.LongRegion = screenRect;
                 s.LongStarted = false;
+                s.LongManual = false;
                 s.LongWorkerDone = false;
                 s.CancelConfirmPending = false;
                 s.PausedBeforeConfirm = false;
@@ -564,6 +566,12 @@ namespace DshScreenshot
                 "Captured " + screens + (screens == 1 ? " screen" : " screens") + " · about " + height.ToString("N0") + " px");
         }
 
+        private string ManualProgress(int screens, int height)
+        {
+            return T("已补齐 " + screens + " 屏 · 约 " + height.ToString("N0") + " px",
+                "Filled " + screens + (screens == 1 ? " screen" : " screens") + " · about " + height.ToString("N0") + " px");
+        }
+
         private void CloseLongBar(CaptureSession s)
         {
             LongControlsForm bar = s.Bar;
@@ -576,7 +584,8 @@ namespace DshScreenshot
         {
             if (session != s || s.State != "long") return;
             LongControlsForm bar = new LongControlsForm(
-                delegate { StartLongScrolling(s); },
+                delegate { StartLongManual(s); },
+                delegate { StartLongAuto(s); },
                 delegate { TogglePause(s); },
                 delegate { RequestLongFinish(s); },
                 delegate { ReselectLong(s); },
@@ -589,10 +598,11 @@ namespace DshScreenshot
             bar.Show();
         }
 
-        private void StartLongScrolling(CaptureSession s)
+        private void StartLongAuto(CaptureSession s)
         {
             if (session != s || s.State != "long" || s.LongStarted || s.LongInitial == null || s.CancelRequested) return;
             s.LongStarted = true;
+            s.LongManual = false;
             s.LongWorkerDone = false;
             s.CancelConfirmPending = false;
             s.PauseRequested = false;
@@ -608,9 +618,37 @@ namespace DshScreenshot
             worker.Start();
         }
 
+        private void StartLongManual(CaptureSession s)
+        {
+            if (session != s || s.State != "long" || s.LongStarted || s.LongInitial == null || s.CancelRequested) return;
+            if (s.Bar != null && !s.Bar.IsDisposed && s.Bar.Bounds.IntersectsWith(s.LongRegion) && !s.Bar.ExcludedFromCapture)
+            {
+                // Without capture exclusion a card over the selection would be sampled every poll.
+                // Ask for a smaller selection (or use auto mode's temporary hide/show fallback).
+                ShowLongProblem(s, "LONG_CONTROL_BLOCKED");
+                return;
+            }
+            s.LongStarted = true;
+            s.LongManual = true;
+            s.LongWorkerDone = false;
+            s.CancelConfirmPending = false;
+            s.PauseRequested = false;
+            s.FinishRequested = false;
+            s.ResumeEvent.Set();
+            if (s.Bar != null && !s.Bar.IsDisposed) s.Bar.ShowManual(ManualProgress(1, s.LongRegion.Height));
+            if (NativeMethods.IsWindow(s.TargetWindow)) NativeMethods.SetForegroundWindow(s.TargetWindow);
+            Bitmap initial = s.LongInitial;
+            s.LongInitial = null;
+            Rectangle region = s.LongRegion;
+            Thread worker = new Thread(delegate() { ManualLongWorker(s, initial, region); });
+            worker.IsBackground = true;
+            s.Worker = worker;
+            worker.Start();
+        }
+
         private void TogglePause(CaptureSession s)
         {
-            if (session != s || s.State != "long" || !s.LongStarted || s.LongWorkerDone || s.CancelConfirmPending) return;
+            if (session != s || s.State != "long" || !s.LongStarted || s.LongManual || s.LongWorkerDone || s.CancelConfirmPending) return;
             s.PauseRequested = !s.PauseRequested;
             if (s.PauseRequested) s.ResumeEvent.Reset(); else s.ResumeEvent.Set();
             if (s.Bar != null && !s.Bar.IsDisposed)
@@ -624,7 +662,8 @@ namespace DshScreenshot
 
         private void RequestLongFinish(CaptureSession s)
         {
-            if (session != s || s.State != "long" || !s.LongStarted || s.LongWorkerDone || s.LongFramesCaptured <= 1) return;
+            if (session != s || s.State != "long" || !s.LongStarted || s.LongWorkerDone) return;
+            if (!s.LongManual && s.LongFramesCaptured <= 1) return;
             s.FinishRequested = true;
             s.ResumeEvent.Set();
             if (s.Bar != null && !s.Bar.IsDisposed) s.Bar.ShowGenerating(LongEndReason.UserFinished, s.LongFramesCaptured, s.LongCapturedHeight);
@@ -653,6 +692,13 @@ namespace DshScreenshot
             if (session != s || !s.CancelConfirmPending) return;
             s.CancelConfirmPending = false;
             bool wasPaused = s.PausedBeforeConfirm;
+            if (s.LongManual)
+            {
+                s.PauseRequested = false;
+                s.ResumeEvent.Set();
+                if (s.Bar != null && !s.Bar.IsDisposed) s.Bar.ShowManual(ManualProgress(s.LongFramesCaptured, s.LongCapturedHeight));
+                return;
+            }
             if (!wasPaused)
             {
                 s.PauseRequested = false;
@@ -684,6 +730,7 @@ namespace DshScreenshot
             CloseLongBar(s);
             if (s.LongInitial != null) { try { s.LongInitial.Dispose(); } catch { } s.LongInitial = null; }
             s.LongStarted = false;
+            s.LongManual = false;
             s.LongWorkerDone = false;
             s.PauseRequested = false;
             s.FinishRequested = false;
@@ -962,6 +1009,89 @@ namespace DshScreenshot
             }
         }
 
+        private void ManualLongWorker(CaptureSession s, Bitmap initial, Rectangle region)
+        {
+            ManualLongAccumulator acc = null;
+            try
+            {
+                acc = new ManualLongAccumulator(initial, limits);
+                DateTime started = DateTime.UtcNow;
+                bool timeLimit = false;
+                int unmatchedStreak = 0;
+                while (true)
+                {
+                    if (s.CancelRequested || s.FinishRequested) break;
+                    if (s.PauseRequested || s.CancelConfirmPending) { Thread.Sleep(50); continue; }
+                    if ((DateTime.UtcNow - started).TotalMinutes >= 5.0) { timeLimit = true; break; }
+                    Bitmap frame = null;
+                    try { frame = ScreenCapturer.Capture(region); } catch { frame = null; }
+                    if (frame == null) { Thread.Sleep(100); continue; }
+                    int direction;
+                    int added = acc.AddFrame(frame, out direction);
+                    frame.Dispose();
+                    if (acc.LastFrameUnmatched)
+                    {
+                        unmatchedStreak++;
+                        if (unmatchedStreak >= 6)
+                        {
+                            acc.Dispose(); initial.Dispose();
+                            PostToUi(delegate { ShowLongProblem(s, "LONG_SCROLL_TOO_FAST"); });
+                            return;
+                        }
+                        Thread.Sleep(95);
+                        continue;
+                    }
+                    unmatchedStreak = 0;
+                    if (direction != 0 && added > 0)
+                    {
+                        int screens = Math.Max(1, (int)Math.Ceiling((double)acc.TotalHeight / Math.Max(1, region.Height)));
+                        s.LongFramesCaptured = screens;
+                        s.LongCapturedHeight = acc.TotalHeight;
+                        string progress = ManualProgress(screens, acc.TotalHeight);
+                        PostToUi(delegate { if (s.Bar != null && !s.Bar.IsDisposed) s.Bar.UpdateProgress(progress, true); });
+                    }
+                    if (acc.LimitReached) break;
+                    Thread.Sleep(95);
+                }
+                while (s.CancelConfirmPending && !s.CancelRequested) Thread.Sleep(50);
+                if (s.CancelRequested)
+                {
+                    acc.Dispose(); initial.Dispose();
+                    PostToUi(delegate { FinishLongCancelled(s); });
+                    return;
+                }
+                bool limitEnded = timeLimit || acc.LimitReached;
+                s.LongFramesCaptured = Math.Max(1, (int)Math.Ceiling((double)acc.TotalHeight / Math.Max(1, region.Height)));
+                s.LongCapturedHeight = acc.TotalHeight;
+                LongEndReason reason = limitEnded ? LongEndReason.LimitReached : LongEndReason.UserFinished;
+                int screensFinal = s.LongFramesCaptured, heightFinal = s.LongCapturedHeight;
+                PostToUi(delegate
+                {
+                    if (session == s && s.Bar != null && !s.Bar.IsDisposed) s.Bar.ShowGenerating(reason, screensFinal, heightFinal);
+                });
+                Bitmap stitched = null;
+                try { stitched = acc.Compose(); }
+                catch
+                {
+                    acc.Dispose(); initial.Dispose();
+                    PostToUi(delegate { ShowLongProblem(s, "LONG_STITCH_FAILED"); });
+                    return;
+                }
+                acc.Dispose(); initial.Dispose();
+                string warning = limitEnded ? T("已达到单次长截屏上限，已保留当前有效内容。", "Scrolling capture reached its single-capture limit; the valid content so far was kept.") : null;
+                Thread.Sleep(450);
+                Bitmap delivered = stitched;
+                PostToUi(delegate { FinishLongSuccess(s, delivered, warning); });
+            }
+            catch
+            {
+                try { if (acc != null) acc.Dispose(); } catch { }
+                try { initial.Dispose(); } catch { }
+                if (s.CancelRequested) PostToUi(delegate { FinishLongCancelled(s); });
+                else PostToUi(delegate { ShowLongProblem(s, "LONG_STITCH_FAILED"); });
+            }
+        }
+
         private void PostToUi(Action action)
         {
             try { if (!ui.IsDisposed) ui.BeginInvoke(action); } catch { }
@@ -987,6 +1117,16 @@ namespace DshScreenshot
             {
                 title = T("未检测到页面滚动", "No scrolling detected");
                 guidance = T("可能已到底部，或中心点不在可滚动区域。请重新框选可滚动的内容。", "The page may be at the bottom, or its center does not scroll. Select the scrollable area again.");
+            }
+            else if (code == "LONG_SCROLL_TOO_FAST")
+            {
+                title = T("滚动过快，未能对齐", "Scrolled too fast to align");
+                guidance = T("请重新框选，并缓慢上下滚动鼠标滚轮；已捕获但不完整的内容不会生成。", "Select the area again and scroll the mouse wheel slowly; the incomplete capture will not be generated.");
+            }
+            else if (code == "LONG_CONTROL_BLOCKED")
+            {
+                title = T("选区铺满屏幕，无法安全手动补齐", "Full-screen selection cannot be filled manually here");
+                guidance = T("请重新框选一个周边留有空间的区域；或者返回改用自动向下滚动。", "Select a slightly smaller area that leaves room around it, or return and use automatic scrolling.");
             }
             else
             {

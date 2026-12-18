@@ -353,6 +353,60 @@ namespace DshScreenshot
                 }
             });
 
+            RunCheck(report, "manual_long_stitching_bidirectional", delegate(Dictionary<string, object> r)
+            {
+                using (Bitmap source = MakePattern(260, 1400, 17))
+                {
+                    int fh = 220;
+                    ImageLimits limits = new ImageLimits();
+                    using (Bitmap initial = Crop(source, 0, 300, 260, fh))
+                    using (ManualLongAccumulator acc = new ManualLongAccumulator(initial, limits))
+                    {
+                        int[] tops = new int[] { 210, 120, 210, 300, 390, 480 };
+                        int[] added = new int[tops.Length];
+                        int[] dirs = new int[tops.Length];
+                        for (int i = 0; i < tops.Length; i++)
+                        {
+                            using (Bitmap frame = Crop(source, 0, tops[i], 260, fh))
+                            {
+                                int dir;
+                                added[i] = acc.AddFrame(frame, out dir);
+                                dirs[i] = dir;
+                            }
+                        }
+                        int a1 = added[0], a2 = added[1], a3 = added[2], a4 = added[3], a5 = added[4], a6 = added[5];
+                        bool directionsOk = dirs[0] == -1 && dirs[1] == -1 && dirs[2] == 1 && dirs[3] == 1 && dirs[4] == 1 && dirs[5] == 1;
+                        bool metrics = a1 == 90 && a2 == 90 && a3 == 0 && a4 == 0 && a5 == 90 && a6 == 90
+                            && directionsOk && acc.TotalHeight == 580 && acc.FramesAdded == 4 && acc.ViewTop == 180;
+                        AddCheck(r, "manual_matcher_tracks_up_and_down_without_duplicates", metrics,
+                            "added=" + a1 + "," + a2 + "," + a3 + "," + a4 + "," + a5 + "," + a6 + " dirs=" + String.Join(",", dirs) + " total=" + acc.TotalHeight + " frames=" + acc.FramesAdded + " viewTop=" + acc.ViewTop);
+                        using (Bitmap composed = acc.Compose())
+                        {
+                            bool contentOk = composed.Width == 260 && composed.Height == 580;
+                            for (int y = 0; y < composed.Height && contentOk; y += 5)
+                            {
+                                Color c = composed.GetPixel(37, y), expected = source.GetPixel(37, 120 + y);
+                                if (c.ToArgb() != expected.ToArgb()) contentOk = false;
+                            }
+                            AddCheck(r, "manual_matcher_composed_has_contiguous_top_and_bottom", contentOk, "composed=" + composed.Width + "x" + composed.Height);
+                        }
+                    }
+                    using (Bitmap initial = Crop(source, 0, 300, 260, fh))
+                    using (Bitmap same = Crop(source, 0, 300, 260, fh))
+                    using (Bitmap far = Crop(source, 0, 30, 260, fh))
+                    using (ManualLongAccumulator acc = new ManualLongAccumulator(initial, limits))
+                    {
+                        int dir;
+                        int sameAdded = acc.AddFrame(same, out dir);
+                        bool sameQuiet = sameAdded == 0 && dir == 0 && !acc.LastFrameUnmatched;
+                        int farAdded = acc.AddFrame(far, out dir);
+                        bool lostDetected = farAdded == 0 && dir == 0 && acc.LastFrameUnmatched;
+                        AddCheck(r, "manual_matcher_distinguishes_unchanged_from_lost_overlap", sameQuiet && lostDetected,
+                            "sameQuiet=" + sameQuiet + " lostDetected=" + lostDetected + " dir=" + dir);
+                    }
+                }
+            });
+
             JavaScriptSerializer serializer = new JavaScriptSerializer();
             string output = serializer.Serialize(report);
             try
@@ -527,9 +581,9 @@ namespace DshScreenshot
                 // Scrolling-control card: explicit preparation state, keyboard shortcuts, recovery
                 // callbacks, cancel confirmation, and a placement outside the selected region.
                 {
-                    int startCount = 0, toggleCount = 0, finishCount = 0, reselectCount = 0, cancelRequestedCount = 0, cancelAbortedCount = 0, cancelConfirmedCount = 0;
+                    int startManualCount = 0, startAutoCount = 0, toggleCount = 0, finishCount = 0, reselectCount = 0, cancelRequestedCount = 0, cancelAbortedCount = 0, cancelConfirmedCount = 0;
                     using (LongControlsForm bar = new LongControlsForm(
-                        delegate { startCount++; }, delegate { toggleCount++; }, delegate { finishCount++; }, delegate { reselectCount++; },
+                        delegate { startManualCount++; }, delegate { startAutoCount++; }, delegate { toggleCount++; }, delegate { finishCount++; }, delegate { reselectCount++; },
                         delegate { cancelRequestedCount++; }, delegate { cancelAbortedCount++; }, delegate { cancelConfirmedCount++; }))
                     {
                         bar.Opacity = 0.01;
@@ -541,13 +595,22 @@ namespace DshScreenshot
                         Application.DoEvents();
                         bool prepared = bar.PhaseForTest == LongControlsPhase.Preparing && bar.PrimaryVisibleForTest
                             && bar.PrimaryHeightForTest >= (int)(36 * bar.UiScaleForTest) && bar.SecondaryEnabledForTest && bar.PlacedOutsideSelectionForTest
+                            && bar.TertiaryVisibleForTest && bar.QuaternaryVisibleForTest
                             && !bar.Bounds.IntersectsWith(selection) && monitor.Contains(bar.Bounds) && bar.KeyboardHookInstalledForTest;
                         bar.ClickPrimaryForTest();
-                        bool startOk = startCount == 1;
+                        bool startManualOk = startManualCount == 1;
+                        bar.ShowManual("已捕获 2 屏 · 约 1,000 px");
+                        bool manualOk = bar.PhaseForTest == LongControlsPhase.Manual && !bar.SecondaryVisibleForTest && !bar.QuaternaryVisibleForTest
+                            && bar.TitleForTest.Contains("手动");
+                        bar.ClickPrimaryForTest();
+                        bool manualFinishOk = finishCount == 1;
+                        bar.ShowPreparing(selection.Width, selection.Height);
+                        bar.ClickSecondaryForTest();
+                        bool startAutoOk = startAutoCount == 1;
                         bar.ShowScrolling("已捕获 2 屏 · 约 1,000 px", true);
                         bool scrollingOk = bar.PhaseForTest == LongControlsPhase.Scrolling && bar.SecondaryEnabledForTest && bar.MetaForTest.Contains("1,000");
                         bar.ClickSecondaryForTest();
-                        bool finishOk = finishCount == 1;
+                        bool finishOk = finishCount == 2;
                         bar.ShowPaused("已捕获 2 屏 · 约 1,000 px", true);
                         bool pausedOk = bar.PhaseForTest == LongControlsPhase.Paused && bar.TitleForTest.Contains("暂停");
                         bar.ClickPrimaryForTest();
@@ -572,8 +635,8 @@ namespace DshScreenshot
                         bool generatingOk = bar.PhaseForTest == LongControlsPhase.Generating && !bar.PrimaryVisibleForTest && bar.TitleForTest.Contains("底部") && bar.MetaForTest.Contains("4,500");
                         bar.PositionNear(monitor, monitor);
                         bool fallbackOk = !bar.PlacedOutsideSelectionForTest && monitor.Contains(bar.Bounds);
-                        AddCheck(report, "long_controls_states_callbacks_and_escape_paths", prepared && startOk && scrollingOk && finishOk && pausedOk && resumeOk && spaceOk && escapeOk && errorOk && reselectOk && confirmOk && discardOk && keepOk && generatingOk,
-                            "prepared=" + prepared + " start=" + startOk + " scrolling=" + scrollingOk + " finish=" + finishOk + " paused=" + pausedOk + " resume=" + resumeOk + " space=" + spaceOk + " escape=" + escapeOk + " error=" + errorOk + " reselect=" + reselectOk + " confirm=" + confirmOk + " discard=" + discardOk + " keep=" + keepOk + " generating=" + generatingOk);
+                        AddCheck(report, "long_controls_states_callbacks_and_escape_paths", prepared && startManualOk && manualOk && manualFinishOk && startAutoOk && scrollingOk && finishOk && pausedOk && resumeOk && spaceOk && escapeOk && errorOk && reselectOk && confirmOk && discardOk && keepOk && generatingOk,
+                            "prepared=" + prepared + " startManual=" + startManualOk + " manual=" + manualOk + " manualFinish=" + manualFinishOk + " startAuto=" + startAutoOk + " scrolling=" + scrollingOk + " finish=" + finishOk + " paused=" + pausedOk + " resume=" + resumeOk + " space=" + spaceOk + " escape=" + escapeOk + " error=" + errorOk + " reselect=" + reselectOk + " confirm=" + confirmOk + " discard=" + discardOk + " keep=" + keepOk + " generating=" + generatingOk);
                         AddCheck(report, "long_controls_fallback_pins_inside_full_screen_selection", fallbackOk, "bounds=" + bar.Bounds + " monitor=" + monitor);
                     }
                 }

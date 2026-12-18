@@ -32,6 +32,31 @@ namespace DshScreenshot
             return EstimateShift(prev, stride, cur, currentStride, previous.Width, previous.Height);
         }
 
+        /// <summary>Cheap sampled change check used to distinguish an unchanged frame from lost overlap.</summary>
+        public static bool FramesDiffer(Bitmap previous, Bitmap current)
+        {
+            if (previous == null || current == null || previous.Width != current.Width || previous.Height != current.Height) return true;
+            int stride;
+            byte[] prev = ReadPixels(previous, out stride);
+            int currentStride;
+            byte[] cur = ReadPixels(current, out currentStride);
+            int width = previous.Width, height = previous.Height;
+            int xStep = Math.Max(1, width / 56);
+            int identicalSamples = 0, identicalTotal = 0;
+            for (int y = 0; y < height; y += Math.Max(1, height / 48))
+            {
+                for (int x = 0; x < width; x += xStep)
+                {
+                    int pi = y * stride + x * 4;
+                    int ci = y * currentStride + x * 4;
+                    int diff = Math.Abs(prev[pi] - cur[ci]) + Math.Abs(prev[pi + 1] - cur[ci + 1]) + Math.Abs(prev[pi + 2] - cur[ci + 2]);
+                    identicalTotal++;
+                    if (diff <= 9) identicalSamples++;
+                }
+            }
+            return identicalTotal == 0 || identicalSamples < identicalTotal * 0.985;
+        }
+
         /**
          * Estimate how many pixels current has scrolled upward relative to previous.
          * Returns 0 when frames are unchanged/ambiguous or no reliable overlap exists.
@@ -210,6 +235,189 @@ namespace DshScreenshot
             if (previousFrame != null) { previousFrame.Dispose(); previousFrame = null; }
             for (int i = 0; i < strips.Count; i++) strips[i].Dispose();
             strips.Clear();
+        }
+    }
+
+    /// <summary>
+    /// Bidirectional accumulator for user-driven scrolling. The viewport can move down or up;
+    /// only newly exposed strips above (prepended) or below (appended) the captured extent are
+    /// added, so scrolling back through known content does not duplicate it.
+    /// </summary>
+    public sealed class ManualLongAccumulator : IDisposable
+    {
+        private readonly int width;
+        private readonly int height;
+        private readonly int maxHeight;
+        private readonly Bitmap initialFrame;
+        private Bitmap previousFrame;
+        private readonly List<Bitmap> topStrips = new List<Bitmap>();
+        private readonly List<Bitmap> bottomStrips = new List<Bitmap>();
+        private int minTop;
+        private int maxBottom;
+        private int viewTop;
+        public int TotalHeight;
+        public bool LimitReached;
+        public bool LastFrameUnmatched;
+        public int FramesAdded;
+        public int LastShift;
+
+        public ManualLongAccumulator(Bitmap initialFrame, ImageLimits limits)
+        {
+            width = initialFrame.Width;
+            height = initialFrame.Height;
+            long pixelCap = 64000000L;
+            int capByPixels = (int)Math.Min(65000L, pixelCap / Math.Max(1, width));
+            maxHeight = Math.Max(height, capByPixels);
+            this.initialFrame = new Bitmap(initialFrame.Width, initialFrame.Height, PixelFormat.Format32bppArgb);
+            using (Graphics g = Graphics.FromImage(this.initialFrame))
+            {
+                g.CompositingMode = CompositingMode.SourceCopy;
+                g.DrawImage(initialFrame, new Rectangle(0, 0, width, height), new Rectangle(0, 0, width, height), GraphicsUnit.Pixel);
+            }
+            previousFrame = new Bitmap(this.initialFrame.Width, this.initialFrame.Height, PixelFormat.Format32bppArgb);
+            using (Graphics g = Graphics.FromImage(previousFrame))
+            {
+                g.CompositingMode = CompositingMode.SourceCopy;
+                g.DrawImage(this.initialFrame, new Rectangle(0, 0, width, height), new Rectangle(0, 0, width, height), GraphicsUnit.Pixel);
+            }
+            TotalHeight = height;
+            minTop = 0;
+            maxBottom = height;
+            viewTop = 0;
+        }
+
+        public int MaxHeight { get { return maxHeight; } }
+        public int ViewTop { get { return viewTop; } }
+
+        private Bitmap CloneCurrent(Bitmap current)
+        {
+            Bitmap copy = new Bitmap(width, height, PixelFormat.Format32bppArgb);
+            using (Graphics g = Graphics.FromImage(copy))
+            {
+                g.CompositingMode = CompositingMode.SourceCopy;
+                g.InterpolationMode = InterpolationMode.NearestNeighbor;
+                g.PixelOffsetMode = PixelOffsetMode.Half;
+                g.DrawImage(current, new Rectangle(0, 0, width, height), new Rectangle(0, 0, width, height), GraphicsUnit.Pixel);
+            }
+            return copy;
+        }
+
+        private static Bitmap CropStrip(Bitmap current, int y, int width, int stripHeight)
+        {
+            Bitmap strip = new Bitmap(width, stripHeight, PixelFormat.Format32bppArgb);
+            using (Graphics g = Graphics.FromImage(strip))
+            {
+                g.CompositingMode = CompositingMode.SourceCopy;
+                g.InterpolationMode = InterpolationMode.NearestNeighbor;
+                g.PixelOffsetMode = PixelOffsetMode.Half;
+                g.DrawImage(current, new Rectangle(0, 0, width, stripHeight), new Rectangle(0, y, width, stripHeight), GraphicsUnit.Pixel);
+            }
+            return strip;
+        }
+
+        /// <summary>
+        /// Direction: +1 means the viewport moved down (new rows at the bottom), -1 means it moved up
+        /// (new rows at the top), 0 means no reliable movement. Returns newly captured pixel rows.
+        /// </summary>
+        public int AddFrame(Bitmap current, out int direction)
+        {
+            direction = 0;
+            LastShift = 0;
+            LastFrameUnmatched = false;
+            if (current == null || current.Width != width || current.Height != height) return 0;
+            int downShift = FrameMatcher.EstimateShift(previousFrame, current);
+            int upShift = 0;
+            if (downShift <= 0) upShift = FrameMatcher.EstimateShift(current, previousFrame);
+            if (downShift <= 0 && upShift <= 0)
+            {
+                LastFrameUnmatched = FrameMatcher.FramesDiffer(previousFrame, current);
+                return 0;
+            }
+            int added = 0;
+            if (downShift > 0)
+            {
+                direction = 1;
+                LastShift = downShift;
+                viewTop += downShift;
+                int newBottom = viewTop + height;
+                if (newBottom > maxBottom)
+                {
+                    int delta = newBottom - maxBottom;
+                    if (delta > downShift) delta = downShift;
+                    if ((long)TotalHeight + delta > maxHeight) LimitReached = true;
+                    else
+                    {
+                        Bitmap strip = CropStrip(current, height - delta, width, delta);
+                        bottomStrips.Add(strip);
+                        maxBottom += delta;
+                        TotalHeight += delta;
+                        FramesAdded++;
+                        added = delta;
+                        if (TotalHeight + Math.Min(64, height / 8) >= maxHeight) LimitReached = true;
+                    }
+                }
+            }
+            else if (upShift > 0)
+            {
+                direction = -1;
+                LastShift = upShift;
+                viewTop -= upShift;
+                int newTop = viewTop;
+                if (newTop < minTop)
+                {
+                    int delta = minTop - newTop;
+                    if (delta > upShift) delta = upShift;
+                    if ((long)TotalHeight + delta > maxHeight) LimitReached = true;
+                    else
+                    {
+                        Bitmap strip = CropStrip(current, 0, width, delta);
+                        topStrips.Add(strip);
+                        minTop -= delta;
+                        TotalHeight += delta;
+                        FramesAdded++;
+                        added = delta;
+                        if (TotalHeight + Math.Min(64, height / 8) >= maxHeight) LimitReached = true;
+                    }
+                }
+            }
+            previousFrame.Dispose();
+            previousFrame = CloneCurrent(current);
+            return added;
+        }
+
+        public Bitmap Compose()
+        {
+            Bitmap result = new Bitmap(width, TotalHeight, PixelFormat.Format32bppArgb);
+            using (Graphics g = Graphics.FromImage(result))
+            {
+                g.CompositingMode = CompositingMode.SourceCopy;
+                g.InterpolationMode = InterpolationMode.NearestNeighbor;
+                g.PixelOffsetMode = PixelOffsetMode.Half;
+                int y = 0;
+                for (int i = topStrips.Count - 1; i >= 0; i--)
+                {
+                    g.DrawImage(topStrips[i], new Rectangle(0, y, width, topStrips[i].Height), new Rectangle(0, 0, width, topStrips[i].Height), GraphicsUnit.Pixel);
+                    y += topStrips[i].Height;
+                }
+                g.DrawImage(initialFrame, new Rectangle(0, y, width, height), new Rectangle(0, 0, width, height), GraphicsUnit.Pixel);
+                y += height;
+                for (int i = 0; i < bottomStrips.Count; i++)
+                {
+                    g.DrawImage(bottomStrips[i], new Rectangle(0, y, width, bottomStrips[i].Height), new Rectangle(0, 0, width, bottomStrips[i].Height), GraphicsUnit.Pixel);
+                    y += bottomStrips[i].Height;
+                }
+            }
+            return result;
+        }
+
+        public void Dispose()
+        {
+            if (initialFrame != null) initialFrame.Dispose();
+            if (previousFrame != null) previousFrame.Dispose();
+            for (int i = 0; i < topStrips.Count; i++) topStrips[i].Dispose();
+            for (int i = 0; i < bottomStrips.Count; i++) bottomStrips[i].Dispose();
+            topStrips.Clear();
+            bottomStrips.Clear();
         }
     }
 }

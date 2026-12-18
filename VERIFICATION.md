@@ -1,6 +1,6 @@
 # dsh-screenshot verification record
 
-Date: 2026-12-17 (Asia/Shanghai); renamed and re-verified 2026-12-18; long-capture UX v1.1 implemented and automated checks passed 2026-12-18 (Asia/Shanghai)  
+Date: 2026-12-17 (Asia/Shanghai); renamed and re-verified 2026-12-18; long-capture UX v1.1 and manual up/down scrolling v1.2 implemented and automated checks passed 2026-12-18 (Asia/Shanghai)  
 Runtime: DeepSeek Harness Desktop `0.3.0-rc.3`, Windows x64, profile `desktop`  
 Bundle: `@luorenjin/dsh-screenshot@0.1.0`
 
@@ -11,12 +11,12 @@ Bundle: `@luorenjin/dsh-screenshot@0.1.0`
 | Suite | Result | Coverage |
 |---|---|---|
 | `npm test` (Node test runner) | 24/24 passed | accelerator parsing/recording, settings/DshHome/path probes/filenames, safe budget and slice planning, artifact containment/size/SHA-256/slice ordering, Host RPC state machine with a real spawned fake helper (start, captureStarted, completed, artifact bytes, ack idempotency, busy, failures, hotkey persist/conflict, directory validation), cleanup of stale temp directories, atomic state store, manifest/exports/icon/locale parity, no model tools or network APIs |
-| Native `--selftest` | 25/25 checks passed | hotkey parser, circle alpha (corners 0, center 255, antialiased edge), circle annotation clipping + alpha restoration, PNG encode/decode roundtrip (alpha and opaque), all eight annotation kinds flattened, mosaic block effect, blur effect, Chinese/multiline text rasterization, numbered marker, snapshot undo/redo/clear, slicing budgets/overlap/hash/rewrites, TOO_MANY_TILES, UNSPLITABLE_WIDTH, unique save filename suffix, synthetic constant/nonconstant shift, tail duplicate/no-scroll, fixed-header simulation, composed continuous content |
+| Native `--selftest` | 28/28 checks passed | hotkey parser, circle alpha (corners 0, center 255, antialiased edge), circle annotation clipping + alpha restoration, PNG encode/decode roundtrip (alpha and opaque), all eight annotation kinds flattened, mosaic block effect, blur effect, Chinese/multiline text rasterization, numbered marker, snapshot undo/redo/clear, slicing budgets/overlap/hash/rewrites, TOO_MANY_TILES, UNSPLITABLE_WIDTH, unique save filename suffix, synthetic constant/nonconstant shift, tail duplicate/no-scroll, fixed-header simulation, composed continuous content, manual up/down bidirectional stitching (prepend top, append bottom, no duplicate on scroll-back, lost-overlap detection) |
 | Native clipboard check (`--clipboard-selftest`) | passed | PNG custom format present and byte-exact, `Format17`/DIBV5 present, Bitmap format present; previous clipboard attempted to be restored |
 | `node test/native/helper-protocol.mjs` | passed | real compiled helper: ready, invalid hotkey rejected, hotkey switch, invalid network folder rejected, shutdown exits, re-registering same combination after shutdown proves release |
 | Native helper window audit (`node test/native/helper-window-audit.mjs`) | passed | ready helper process has `MainWindowHandle=0` and empty title; no accidental blank message-pump window |
 
-Build: `npm run build` succeeds. Native compiler: .NET Framework 4.x `csc.exe` (C# 5), one unsigned WinForms/GDI+ exe (about 143 KiB after the long-capture UX redesign).
+Build: `npm run build` succeeds. Native compiler: .NET Framework 4.x `csc.exe` (C# 5), one unsigned WinForms/GDI+ exe (about 154 KiB after the v1.2 manual scrolling mode).
 
 ## Live runtime evidence
 
@@ -48,8 +48,8 @@ Build: `npm run build` succeeds. Native compiler: .NET Framework 4.x `csc.exe` (
 | AC-10 | Unverified | Client checks phase/subagent/removed/upload access/modal/attachment count and shows stable-code error + clipboard hint; no live locked-composer test. |
 | AC-11 | Partial | Real `RegisterHotKey` registration (`Alt+A`) confirmed by helper ready state; background hotkey capture, DSH restore and composer attachment not live tested. |
 | AC-12 | Partial | Real JVM/Win32 helper protocol confirms switching keys and releasing old key on shutdown; Host unit tests confirm candidate is tried before persistence and conflict keeps old key; recorder UI not live tested. |
-| AC-13 | Partial | v1.1 adds native layout/self-test coverage for the explicit ready state, scrolling/paused/generating/error/cancel-confirm cards, Space/Esc keyboard paths, global hook installation, card callbacks, placement outside the selection and full-screen fallback. The existing frame matcher/stitcher passes synthetic constant/nonconstant shifts, fixed header, tail/no-scroll and continuous composition. Real DSH/Chromium/Word/Explorer scrolling was still not exercised because desktop-control approval timed out. |
-| AC-14 | Partial | Inline `LONG_NO_SCROLL`/build-failure recovery state and callback paths pass the layout self-test; stable-three-frame detection with progressive grace and the worker pause during cancel confirmation are implemented and code-reviewed. Live cancel/error interaction was not exercised. |
+| AC-13 | Partial | v1.2 adds native layout coverage for the mode chooser (Manual primary / Auto secondary / Select again / Cancel) and manual-phase card; `--selftest` covers bidirectional manual stitching and lost-overlap detection. v1.1 covers the explicit ready state, scrolling/paused/generating/error/cancel-confirm cards, Space/Esc keyboard paths, global hook installation, callbacks, placement outside selection and full-screen fallback. Real DSH/Chromium/Word/Explorer scrolling was still not exercised because desktop-control approval timed out. |
+| AC-14 | Partial | Inline `LONG_NO_SCROLL`/`LONG_SCROLL_TOO_FAST`/build-failure recovery states and callback paths pass native selftests; stable-three-frame auto detection with progressive grace and worker pause during cancel confirmation are implemented and code-reviewed. Live cancel/error interaction was not exercised. |
 | AC-15 | Partial | v1.1 layout test confirms the long-image thumbnail navigator appears above the dock, a warning/oversized notice is shown in the status area with folder tooltip, and scrolling to the end leaves imageBottom (640) above dockTop (650). Annotation flatten/safe-single paths pass native selftests. Real long capture was not run. |
 | AC-16 | Partial | Full original unique save, overlap tile plan, per-tile byte/pixel/edge budgets and hashes verified in native selftest/JS planner; actual composer multi-image delivery not run. |
 | AC-17 | Partial | TOO_MANY_TILES, UNSPLITABLE_WIDTH, save/encode failure paths implemented; selftest verifies rejection codes; savedPath/clipboard/no partial tile logic in Host/client. Live end-to-end not run. |
@@ -161,3 +161,32 @@ Implemented (design contract in [designs/dsh-screenshot/DESIGN.md](designs/dsh-s
 ### v1.1 not yet visually verified
 
 - Rendered actual mouse-drag selection → Ready card → Start → scroll → Pause/Resume → Stop/auto-bottom → Editor on a real scrolling window; visual contrast/typography/rounded corners at 100–200% DPI; global keyboard hook while the target app is foreground; `WDA_EXCLUDEFROMCAPTURE` behavior on the current Windows build when the card overlaps a full-screen selection; real thumbnail drag and Home/End; real oversized warning text truncation with long paths. Desktop-control approval remains the blocker.
+
+## Fifth round: manual up/down scrolling mode v1.2
+
+User clarification: after selecting the region, long screenshot should let the user scroll the mouse wheel up and down to fill the image, with automatic downward scrolling as a second option. v1.1 only offered automatic scrolling, so v1.2 adds a real manual mode while keeping the auto mode.
+
+### Implemented
+
+- **Mode chooser after selection:** `LongControlsForm.ShowPreparing` now shows four actions: primary **手动滚动（推荐） Enter** (blue), secondary **自动向下滚动**, tertiary **重新框选**, quaternary **取消**. No countdown or automatic capture. Primary/Enter/Space starts manual; secondary/click starts auto; both reuse existing capture id.
+- **Manual worker:** `StartLongManual` sets the target window foreground once, then `ManualLongWorker` samples the selected region about every 95ms without moving the mouse, injecting wheel input, or stealing focus. Manual progress uses `已补齐 N 屏 · 约 X px`; primary action is **完成并预览** (always enabled); Esc/Cancel with captured content opens the same confirm card. Space is deliberately not intercepted in Manual so it can scroll the target page normally. Manual time limit about 5 minutes; image safety limits unchanged.
+- **Bidirectional accumulator:** new `ManualLongAccumulator` in `LongStitcher.cs` tracks `viewTop`, `minTop`, `maxBottom`, top strips (prepended for upward scrolling) and bottom strips (appended for downward scrolling). Already captured areas can be revisited without duplication; moving backward updates only `viewTop`. Top/bottom strips compose in correct order around the initial frame.
+- **Lost-overlap protection:** `FrameMatcher.FramesDiffer` separates a truly unchanged frame from a changed frame whose overlap cannot be found. After 6 consecutive changed-but-unmatched samples (the user scrolled too fast) the worker stops and shows the inline recovery card `滚动过快，未能对齐` with Select again/Cancel; no incomplete image is delivered. Slow scroll guidance is on the card. `ShowLongProblem` got the new `LONG_SCROLL_TOO_FAST` copy.
+- **Legacy overlap guard:** if the selected region intersects the status card and `WDA_EXCLUDEFROMCAPTURE` is unavailable (older Windows), manual start is refused with the inline `LONG_CONTROL_BLOCKED` recovery card asking for a smaller selection or auto mode; auto mode keeps its temporary hide/show fallback. This prevents the card itself from being sampled into a manual capture.
+- **Docs:** README/SPEC/DESIGN/VERIFICATION updated for the v1.2 two-mode flow and manual accumulator semantics.
+
+### v1.2 automated evidence
+
+- `npm run build:native` succeeded without warnings; `bin/win-x64/dsh-screenshot-helper.exe` = 158,208 bytes, SHA-256 `A2B0D77BC596296D9D6DBF543F5679D6FBCF2003B9915C5E842BBD7CD7F94627`.
+- JS `npm test`: 24/24 passed.
+- Native `--selftest`: **28/28** passed. New checks:
+  - `manual_matcher_tracks_up_and_down_without_duplicates`: added=90,90,0,0,90,90; dirs=-1,-1,1,1,1,1; total=580; frames=4; viewTop=180
+  - `manual_matcher_composed_has_contiguous_top_and_bottom`: composed 260×580 matches source rows 120..699 at sampled points
+  - `manual_matcher_distinguishes_unchanged_from_lost_overlap`: sameQuiet=True, lostDetected=True, dir=0
+- `--layout-selftest`: 10/10 passed; control-card check now also verifies Manual primary/auto start callbacks, Manual phase, manual finish callback and the four-button preparing layout (`prepared=True startManual=True manual=True manualFinish=True startAuto=True …`).
+- `--focus-selftest`: 2/2 passed; helper protocol and window audit passed.
+- Live profile: disabled/re-enabled via `plugin_manager`; `include:dsh-screenshot` active, helper PID 5328 (parent 16940) running the matching 158,208-byte build from `%TEMP%\dsh-screenshot\16940\dsh-screenshot-helper.exe`, responding with `MainWindowHandle=0` and empty title. The workspace and live SHA-256 both equal `A2B0D77BC596296D9D6DBF543F5679D6FBCF2003B9915C5E842BBD7CD7F94627`.
+
+### v1.2 not yet visually verified
+
+- Real mouse-wheel manual capture up and down, manual Finish, lost-overlap warning on a real fast scroll, manual Cancel confirmation, Space pass-through in manual mode, and rendered layout of the four-button preparing card. Desktop-control approval still timed out, so these were validated by native selftests and source/state walkthrough only and should be exercised on the real desktop.

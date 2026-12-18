@@ -7,7 +7,7 @@ using System.Windows.Forms;
 
 namespace DshScreenshot
 {
-    public enum LongControlsPhase { Preparing, Scrolling, Paused, Generating, Error, ConfirmCancel }
+    public enum LongControlsPhase { Preparing, Scrolling, Paused, Manual, Generating, Error, ConfirmCancel }
     public enum LongEndReason { AutoBottom, UserFinished, LimitReached }
 
     /// <summary>
@@ -18,7 +18,8 @@ namespace DshScreenshot
     {
         private enum ActionStyle { Primary, Neutral, Quiet, Danger }
 
-        private readonly Action onStart;
+        private readonly Action onStartManual;
+        private readonly Action onStartAuto;
         private readonly Action onTogglePause;
         private readonly Action onFinish;
         private readonly Action onReselect;
@@ -34,6 +35,7 @@ namespace DshScreenshot
         private readonly Button primaryButton;
         private readonly Button secondaryButton;
         private readonly Button tertiaryButton;
+        private readonly Button quaternaryButton;
         private readonly ToolTip toolTip = new ToolTip();
         private readonly HashSet<int> heldShortcutKeys = new HashSet<int>();
         private readonly NativeMethods.LowLevelKeyboardProc keyboardProc;
@@ -42,6 +44,7 @@ namespace DshScreenshot
         private Action primaryAction;
         private Action secondaryAction;
         private Action tertiaryAction;
+        private Action quaternaryAction;
         private LongControlsPhase phase = LongControlsPhase.Preparing;
         private bool closingInternal;
         private bool compact;
@@ -52,9 +55,10 @@ namespace DshScreenshot
         private Rectangle anchorSelection;
         private Rectangle anchorMonitor;
 
-        public LongControlsForm(Action onStart, Action onTogglePause, Action onFinish, Action onReselect, Action onCancelRequested, Action onCancelAborted, Action onCancelConfirmed)
+        public LongControlsForm(Action onStartManual, Action onStartAuto, Action onTogglePause, Action onFinish, Action onReselect, Action onCancelRequested, Action onCancelAborted, Action onCancelConfirmed)
         {
-            this.onStart = onStart;
+            this.onStartManual = onStartManual;
+            this.onStartAuto = onStartAuto;
             this.onTogglePause = onTogglePause;
             this.onFinish = onFinish;
             this.onReselect = onReselect;
@@ -116,12 +120,15 @@ namespace DshScreenshot
             primaryButton = MakeActionButton();
             secondaryButton = MakeActionButton();
             tertiaryButton = MakeActionButton();
+            quaternaryButton = MakeActionButton();
             primaryButton.Click += delegate { if (primaryAction != null) primaryAction(); };
             secondaryButton.Click += delegate { if (secondaryAction != null) secondaryAction(); };
             tertiaryButton.Click += delegate { if (tertiaryAction != null) tertiaryAction(); };
+            quaternaryButton.Click += delegate { if (quaternaryAction != null) quaternaryAction(); };
             surface.Controls.Add(primaryButton);
             surface.Controls.Add(secondaryButton);
             surface.Controls.Add(tertiaryButton);
+            surface.Controls.Add(quaternaryButton);
             LayoutHeader();
             ShowPreparing(0, 0);
         }
@@ -219,7 +226,7 @@ namespace DshScreenshot
 
         private void LayoutButtons()
         {
-            Button[] buttons = new Button[] { primaryButton, secondaryButton, tertiaryButton };
+            Button[] buttons = new Button[] { primaryButton, secondaryButton, tertiaryButton, quaternaryButton };
             int gap = (int)(10 * uiScale);
             int total = 0, visibleCount = 0;
             for (int i = 0; i < buttons.Length; i++)
@@ -254,14 +261,16 @@ namespace DshScreenshot
             phase = LongControlsPhase.Preparing;
             SetCompact(false);
             string meta = selectionWidth > 0 ? T("选区 " + selectionWidth + " × " + selectionHeight, "Selection " + selectionWidth + " × " + selectionHeight) : "";
-            SetHeader(T("准备滚动截屏", "Ready to scroll"), meta, UiPalette.PrimaryBorder, T("确认选区后由你决定何时开始向下滚动", "You decide when scrolling starts"), null);
+            SetHeader(T("选择滚动方式", "Choose how to scroll"), meta, UiPalette.PrimaryBorder, T("手动滚动可向上或向下补齐；自动滚动只会向下", "Manual scrolling fills both up and down; automatic scrolling only moves down"), null);
             Action ignored;
-            SetAction(primaryButton, T("开始滚动  Enter", "Start scrolling  Enter"), onStart, ButtonStyleToken.Primary, true, true, T("开始向下滚动并采集长图 (Enter)", "Start scrolling and capture the long screenshot (Enter)"), out ignored);
+            SetAction(primaryButton, T("手动滚动（推荐）  Enter", "Manual scroll (recommended)  Enter"), onStartManual, ButtonStyleToken.Primary, true, true, T("由你在选区内上下滚动鼠标滚轮，把长图补齐 (Enter)", "Scroll the mouse wheel up or down inside the selection to fill the long screenshot (Enter)"), out ignored);
             primaryAction = ignored;
-            SetAction(secondaryButton, T("重新框选", "Select again"), onReselect, ButtonStyleToken.Neutral, true, true, T("重新拖动选择截取区域", "Drag to choose the capture area again"), out ignored);
+            SetAction(secondaryButton, T("自动向下滚动", "Auto-scroll down"), onStartAuto, ButtonStyleToken.Neutral, true, true, T("自动向下滚动鼠标滚轮并拼接，直到页面底部", "Automatically scroll down and stitch until the bottom"), out ignored);
             secondaryAction = ignored;
-            SetAction(tertiaryButton, T("取消", "Cancel"), onCancelRequested, ButtonStyleToken.Quiet, true, true, T("取消本次截图 (Esc)", "Cancel this capture (Esc)"), out ignored);
+            SetAction(tertiaryButton, T("重新框选", "Select again"), onReselect, ButtonStyleToken.Quiet, true, true, T("重新拖动选择截取区域", "Drag to choose the capture area again"), out ignored);
             tertiaryAction = ignored;
+            SetAction(quaternaryButton, T("取消", "Cancel"), onCancelRequested, ButtonStyleToken.Quiet, true, true, T("取消本次截图 (Esc)", "Cancel this capture (Esc)"), out ignored);
+            quaternaryAction = ignored;
             LayoutButtons();
             FocusPrimary();
         }
@@ -278,6 +287,8 @@ namespace DshScreenshot
             secondaryAction = ignored;
             SetAction(tertiaryButton, T("取消", "Cancel"), onCancelRequested, ButtonStyleToken.Quiet, true, true, T("请求取消本次长截屏 (Esc)", "Request to cancel this capture (Esc)"), out ignored);
             tertiaryAction = ignored;
+            SetAction(quaternaryButton, "", null, ButtonStyleToken.Quiet, false, false, null, out ignored);
+            quaternaryAction = ignored;
             LayoutButtons();
         }
 
@@ -293,7 +304,28 @@ namespace DshScreenshot
             secondaryAction = ignored;
             SetAction(tertiaryButton, T("取消", "Cancel"), onCancelRequested, ButtonStyleToken.Quiet, true, true, T("请求取消本次长截屏 (Esc)", "Request to cancel this capture (Esc)"), out ignored);
             tertiaryAction = ignored;
+            SetAction(quaternaryButton, "", null, ButtonStyleToken.Quiet, false, false, null, out ignored);
+            quaternaryAction = ignored;
             LayoutButtons();
+        }
+
+        public void ShowManual(string progress)
+        {
+            phase = LongControlsPhase.Manual;
+            SetCompact(false);
+            SetHeader(T("手动滚动中 · 上下滚动鼠标补齐", "Manual scrolling · scroll up or down to fill"), progress, UiPalette.PrimaryBorder,
+                T("在选区内缓慢上下滚动鼠标滚轮；滚动后稍等片刻，内容会自动拼接", "Slowly scroll the mouse wheel inside the selection; wait briefly after each scroll for stitching"), null);
+            Action ignored;
+            SetAction(primaryButton, T("完成并预览", "Finish and preview"), onFinish, ButtonStyleToken.Primary, true, true, T("停止采集并把已补齐的内容送入长图预览", "Stop capturing and preview the filled screenshot"), out ignored);
+            primaryAction = ignored;
+            SetAction(secondaryButton, "", null, ButtonStyleToken.Neutral, false, false, null, out ignored);
+            secondaryAction = ignored;
+            SetAction(tertiaryButton, T("取消", "Cancel"), onCancelRequested, ButtonStyleToken.Quiet, true, true, T("请求取消本次长截屏 (Esc)", "Request to cancel this capture (Esc)"), out ignored);
+            tertiaryAction = ignored;
+            SetAction(quaternaryButton, "", null, ButtonStyleToken.Quiet, false, false, null, out ignored);
+            quaternaryAction = ignored;
+            LayoutButtons();
+            try { this.ActiveControl = null; } catch { }
         }
 
         public void ShowGenerating(LongEndReason reason, int screens, int capturedHeight)
@@ -315,16 +347,23 @@ namespace DshScreenshot
             else title = T("正在生成长图…", "Building long screenshot…");
             string meta = T("共 " + screens + " 屏 · 约 " + N(capturedHeight) + " px", screens + (screens == 1 ? " screen" : " screens") + " · about " + N(capturedHeight) + " px");
             SetHeader(title, meta, dotColor, null, null);
-            Action a, b, c;
+            Action a, b, c, d;
             SetAction(primaryButton, "", null, ButtonStyleToken.Primary, false, false, null, out a);
             SetAction(secondaryButton, "", null, ButtonStyleToken.Neutral, false, false, null, out b);
             SetAction(tertiaryButton, "", null, ButtonStyleToken.Quiet, false, false, null, out c);
-            primaryAction = secondaryAction = tertiaryAction = null;
+            SetAction(quaternaryButton, "", null, ButtonStyleToken.Quiet, false, false, null, out d);
+            primaryAction = secondaryAction = tertiaryAction = quaternaryAction = null;
         }
 
         public void UpdateProgress(string progress, bool canFinish)
         {
             if (this.IsDisposed) return;
+            if (phase == LongControlsPhase.Manual)
+            {
+                metaLabel.Text = progress ?? "";
+                toolTip.SetToolTip(metaLabel, metaLabel.Text);
+                return;
+            }
             if (phase != LongControlsPhase.Scrolling && phase != LongControlsPhase.Paused) return;
             metaLabel.Text = progress ?? "";
             toolTip.SetToolTip(metaLabel, metaLabel.Text);
@@ -345,6 +384,8 @@ namespace DshScreenshot
             secondaryAction = ignored;
             SetAction(tertiaryButton, T("取消", "Cancel"), onCancelRequested, ButtonStyleToken.Quiet, true, true, T("退出长截屏 (Esc)", "Exit scrolling capture (Esc)"), out ignored);
             tertiaryAction = ignored;
+            SetAction(quaternaryButton, "", null, ButtonStyleToken.Quiet, false, false, null, out ignored);
+            quaternaryAction = ignored;
             LayoutButtons();
             try { if (this.Visible) this.Activate(); } catch { }
             FocusPrimary();
@@ -363,6 +404,8 @@ namespace DshScreenshot
             secondaryAction = ignored;
             SetAction(tertiaryButton, T("放弃截屏", "Discard"), onCancelConfirmed, ButtonStyleToken.Danger, true, true, T("丢弃已捕获内容并退出", "Discard captured content and exit"), out ignored);
             tertiaryAction = ignored;
+            SetAction(quaternaryButton, "", null, ButtonStyleToken.Quiet, false, false, null, out ignored);
+            quaternaryAction = ignored;
             LayoutButtons();
             FocusPrimary();
         }
@@ -448,7 +491,7 @@ namespace DshScreenshot
                 }
                 if (phase == LongControlsPhase.Preparing)
                 {
-                    if (onStart != null) onStart();
+                    if (onStartManual != null) onStartManual();
                     return true;
                 }
                 if (phase == LongControlsPhase.ConfirmCancel)
@@ -480,13 +523,15 @@ namespace DshScreenshot
                         int vk = (int)info.vkCode;
                         if (vk == NativeMethods.VK_ESCAPE || vk == NativeMethods.VK_SPACE)
                         {
+                            bool alreadyHeld = heldShortcutKeys.Contains(vk);
+                            bool shouldCapture = alreadyHeld || vk == NativeMethods.VK_ESCAPE || (vk == NativeMethods.VK_SPACE && phase != LongControlsPhase.Manual);
                             if (isUp)
                             {
                                 if (heldShortcutKeys.Remove(vk)) return (IntPtr)1;
                             }
-                            else
+                            else if (shouldCapture)
                             {
-                                if (heldShortcutKeys.Add(vk)) HandleGlobalShortcut(vk);
+                                if (!alreadyHeld) { heldShortcutKeys.Add(vk); HandleGlobalShortcut(vk); }
                                 return (IntPtr)1;
                             }
                         }
@@ -576,7 +621,7 @@ namespace DshScreenshot
                 }
                 if (phase == LongControlsPhase.Preparing)
                 {
-                    if (onStart != null) onStart();
+                    if (onStartManual != null) onStartManual();
                     return true;
                 }
             }
@@ -628,11 +673,13 @@ namespace DshScreenshot
         internal bool SecondaryVisibleForTest { get { return secondaryButton.Visible; } }
         internal bool SecondaryEnabledForTest { get { return secondaryButton.Enabled; } }
         internal bool TertiaryVisibleForTest { get { return tertiaryButton.Visible; } }
+        internal bool QuaternaryVisibleForTest { get { return quaternaryButton.Visible; } }
         internal int PrimaryHeightForTest { get { return primaryButton.Height; } }
         internal float UiScaleForTest { get { return uiScale; } }
         internal void ClickPrimaryForTest() { if (primaryButton.Enabled) primaryButton.PerformClick(); }
         internal void ClickSecondaryForTest() { if (secondaryButton.Visible && secondaryButton.Enabled) secondaryButton.PerformClick(); }
         internal void ClickTertiaryForTest() { if (tertiaryButton.Visible && tertiaryButton.Enabled) tertiaryButton.PerformClick(); }
+        internal void ClickQuaternaryForTest() { if (quaternaryButton.Visible && quaternaryButton.Enabled) quaternaryButton.PerformClick(); }
         internal bool HandleKeyForTest(Keys keyData)
         {
             Message msg = Message.Create(this.Handle, 0, IntPtr.Zero, IntPtr.Zero);
