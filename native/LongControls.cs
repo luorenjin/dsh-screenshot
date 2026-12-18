@@ -208,6 +208,7 @@ namespace DshScreenshot
         private void SetAction(Button button, string text, Action action, ButtonStyleToken style, bool visible, bool enabled, string tip, out Action bound)
         {
             button.Visible = visible;
+            button.Tag = visible;
             button.Text = visible ? (text ?? "") : "";
             StyleButton(button, (ActionStyle)(int)style, enabled);
             if (visible)
@@ -231,7 +232,10 @@ namespace DshScreenshot
             int total = 0, visibleCount = 0;
             for (int i = 0; i < buttons.Length; i++)
             {
-                if (!buttons[i].Visible) continue;
+                // Button.Visible is effective visibility: it reads false until the parent form is
+                // shown. Use the planned state recorded by SetAction so layout is already valid in
+                // the very first frame after Show (otherwise every button remains at 0,0).
+                if (!IsPlannedVisible(buttons[i])) continue;
                 total += buttons[i].Width;
                 visibleCount++;
             }
@@ -241,10 +245,15 @@ namespace DshScreenshot
             for (int i = 0; i < buttons.Length; i++)
             {
                 Button b = buttons[i];
-                if (!b.Visible) continue;
+                if (!IsPlannedVisible(b)) continue;
                 b.Location = new Point(x, y);
                 x += b.Width + gap;
             }
+        }
+
+        private static bool IsPlannedVisible(Button button)
+        {
+            return button.Tag is bool && (bool)button.Tag;
         }
 
         private void SetHeader(string title, string meta, Color dotColor, string titleTip, string metaTip)
@@ -675,6 +684,10 @@ namespace DshScreenshot
         internal bool TertiaryVisibleForTest { get { return tertiaryButton.Visible; } }
         internal bool QuaternaryVisibleForTest { get { return quaternaryButton.Visible; } }
         internal int PrimaryHeightForTest { get { return primaryButton.Height; } }
+        internal Rectangle PrimaryBoundsForTest { get { return primaryButton.Bounds; } }
+        internal Rectangle SecondaryBoundsForTest { get { return secondaryButton.Bounds; } }
+        internal Rectangle TertiaryBoundsForTest { get { return tertiaryButton.Bounds; } }
+        internal Rectangle QuaternaryBoundsForTest { get { return quaternaryButton.Bounds; } }
         internal float UiScaleForTest { get { return uiScale; } }
         internal void ClickPrimaryForTest() { if (primaryButton.Enabled) primaryButton.PerformClick(); }
         internal void ClickSecondaryForTest() { if (secondaryButton.Visible && secondaryButton.Enabled) secondaryButton.PerformClick(); }

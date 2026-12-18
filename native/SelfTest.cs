@@ -593,9 +593,14 @@ namespace DshScreenshot
                         bar.ShowPreparing(selection.Width, selection.Height);
                         bar.Show();
                         Application.DoEvents();
+                        Rectangle bPrimary = bar.PrimaryBoundsForTest, bSecondary = bar.SecondaryBoundsForTest, bTertiary = bar.TertiaryBoundsForTest, bQuaternary = bar.QuaternaryBoundsForTest;
+                        bool buttonsLaidOut = bPrimary.Width > 0 && bSecondary.Width > 0 && bTertiary.Width > 0 && bQuaternary.Width > 0
+                            && bPrimary.Left >= 0 && bQuaternary.Right <= bar.ClientSize.Width && bQuaternary.Bottom <= bar.ClientSize.Height
+                            && bPrimary.Top == bSecondary.Top && bSecondary.Top == bTertiary.Top && bTertiary.Top == bQuaternary.Top
+                            && bPrimary.Right <= bSecondary.Left && bSecondary.Right <= bTertiary.Left && bTertiary.Right <= bQuaternary.Left;
                         bool prepared = bar.PhaseForTest == LongControlsPhase.Preparing && bar.PrimaryVisibleForTest
                             && bar.PrimaryHeightForTest >= (int)(36 * bar.UiScaleForTest) && bar.SecondaryEnabledForTest && bar.PlacedOutsideSelectionForTest
-                            && bar.TertiaryVisibleForTest && bar.QuaternaryVisibleForTest
+                            && bar.TertiaryVisibleForTest && bar.QuaternaryVisibleForTest && buttonsLaidOut
                             && !bar.Bounds.IntersectsWith(selection) && monitor.Contains(bar.Bounds) && bar.KeyboardHookInstalledForTest;
                         bar.ClickPrimaryForTest();
                         bool startManualOk = startManualCount == 1;
@@ -636,7 +641,7 @@ namespace DshScreenshot
                         bar.PositionNear(monitor, monitor);
                         bool fallbackOk = !bar.PlacedOutsideSelectionForTest && monitor.Contains(bar.Bounds);
                         AddCheck(report, "long_controls_states_callbacks_and_escape_paths", prepared && startManualOk && manualOk && manualFinishOk && startAutoOk && scrollingOk && finishOk && pausedOk && resumeOk && spaceOk && escapeOk && errorOk && reselectOk && confirmOk && discardOk && keepOk && generatingOk,
-                            "prepared=" + prepared + " startManual=" + startManualOk + " manual=" + manualOk + " manualFinish=" + manualFinishOk + " startAuto=" + startAutoOk + " scrolling=" + scrollingOk + " finish=" + finishOk + " paused=" + pausedOk + " resume=" + resumeOk + " space=" + spaceOk + " escape=" + escapeOk + " error=" + errorOk + " reselect=" + reselectOk + " confirm=" + confirmOk + " discard=" + discardOk + " keep=" + keepOk + " generating=" + generatingOk);
+                            "prepared=" + prepared + " buttons=" + bPrimary + "," + bSecondary + "," + bTertiary + "," + bQuaternary + " startManual=" + startManualOk + " manual=" + manualOk + " manualFinish=" + manualFinishOk + " startAuto=" + startAutoOk + " scrolling=" + scrollingOk + " finish=" + finishOk + " paused=" + pausedOk + " resume=" + resumeOk + " space=" + spaceOk + " escape=" + escapeOk + " error=" + errorOk + " reselect=" + reselectOk + " confirm=" + confirmOk + " discard=" + discardOk + " keep=" + keepOk + " generating=" + generatingOk);
                         AddCheck(report, "long_controls_fallback_pins_inside_full_screen_selection", fallbackOk, "bounds=" + bar.Bounds + " monitor=" + monitor);
                     }
                 }
