@@ -59,3 +59,7 @@ In DeepSeek Harness, open **Plugins → Add plugin**, choose this directory, or 
 - `dsh-screenshot-helper.exe --focus-selftest` (from a `%TEMP%` copy) — checks foreground restoration while the editor is foreground and restoration of a minimized window from the background.
 - The redesigned native editor contract is in `designs/dsh-screenshot/DESIGN.md`.
 - Live DSH Desktop acceptance and remaining unverified items are recorded in `VERIFICATION.md`.
+
+## License
+
+[MIT](LICENSE) © 2026 luorenjin
