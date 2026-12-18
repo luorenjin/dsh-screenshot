@@ -43,6 +43,7 @@
   "notice.success.savedPath": "Complete original saved to: {path}",
   "notice.success.clipboardFailed": "Could not copy to the clipboard. Take a new screenshot or save manually.",
   "notice.success.limit": "Reached the single-capture limit and kept the valid content captured so far.",
+  "notice.success.unconfirmedSkipped": "Some scrolled content could not be confirmed as new and was skipped; the long screenshot may be incomplete. Take it again to be safe.",
   "notice.attach.title": "Image copied to clipboard",
   "notice.attach.detail.NO_ATTACH_TARGET": "No composer is available. Open a conversation and press Ctrl+V in its composer, or take a new screenshot.",
   "notice.attach.detail.COMPOSER_BUSY": "The composer is sending a message right now. Press Ctrl+V in the composer once it is ready.",

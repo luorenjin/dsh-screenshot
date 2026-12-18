@@ -320,10 +320,23 @@ namespace DshScreenshot
 
         public void ShowManual(string progress)
         {
+            ShowManual(progress, false);
+        }
+
+        public void ShowManual(string progress, bool ambiguous)
+        {
             phase = LongControlsPhase.Manual;
             SetCompact(false);
-            SetHeader(T("手动滚动中 · 上下滚动鼠标补齐", "Manual scrolling · scroll up or down to fill"), progress, UiPalette.PrimaryBorder,
-                T("在选区内缓慢上下滚动鼠标滚轮；滚动后稍等片刻，内容会自动拼接", "Slowly scroll the mouse wheel inside the selection; wait briefly after each scroll for stitching"), null);
+            if (ambiguous)
+            {
+                SetHeader(T("内容相似，本次未追加", "Similar content skipped — not appended"), progress, UiPalette.Warning,
+                    T("无法确认这一屏是否已经出现，先不追加并继续监听；继续缓慢滚动即可恢复", "Could not confirm whether this screen was already captured; it was not appended. Keep scrolling slowly to recover"), null);
+            }
+            else
+            {
+                SetHeader(T("手动滚动中 · 上下滚动鼠标补齐", "Manual scrolling · scroll up or down to fill"), progress, UiPalette.PrimaryBorder,
+                    T("在选区内缓慢上下滚动鼠标滚轮；滚动后稍等片刻，内容会自动拼接", "Slowly scroll the mouse wheel inside the selection; wait briefly after each scroll for stitching"), null);
+            }
             Action ignored;
             SetAction(primaryButton, T("完成并预览", "Finish and preview"), onFinish, ButtonStyleToken.Primary, true, true, T("停止采集并把已补齐的内容送入长图预览", "Stop capturing and preview the filled screenshot"), out ignored);
             primaryAction = ignored;

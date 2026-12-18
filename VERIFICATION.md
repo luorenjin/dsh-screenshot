@@ -1,6 +1,6 @@
 # dsh-screenshot verification record
 
-Date: 2026-12-17 (Asia/Shanghai); renamed and re-verified 2026-12-18; long-capture UX v1.1, manual up/down v1.2, layout hotfix v1.2.1 and live preview v1.3 implemented and automated checks passed 2026-12-18 (Asia/Shanghai)  
+Date: 2026-12-17 (Asia/Shanghai); renamed and re-verified 2026-12-18; long-capture UX v1.1, manual up/down v1.2, layout hotfix v1.2.1, live preview v1.3 and reverse-scroll dedupe v1.4 implemented and automated checks passed 2026-12-18 (Asia/Shanghai)  
 Runtime: DeepSeek Harness Desktop `0.3.0-rc.3`, Windows x64, profile `desktop`  
 Bundle: `@luorenjin/dsh-screenshot@0.1.0`
 
@@ -11,12 +11,12 @@ Bundle: `@luorenjin/dsh-screenshot@0.1.0`
 | Suite | Result | Coverage |
 |---|---|---|
 | `npm test` (Node test runner) | 24/24 passed | accelerator parsing/recording, settings/DshHome/path probes/filenames, safe budget and slice planning, artifact containment/size/SHA-256/slice ordering, Host RPC state machine with a real spawned fake helper (start, captureStarted, completed, artifact bytes, ack idempotency, busy, failures, hotkey persist/conflict, directory validation), cleanup of stale temp directories, atomic state store, manifest/exports/icon/locale parity, no model tools or network APIs |
-| Native `--selftest` | 30/30 checks passed | hotkey parser, circle alpha (corners 0, center 255, antialiased edge), circle annotation clipping + alpha restoration, PNG encode/decode roundtrip (alpha and opaque), all eight annotation kinds flattened, mosaic block effect, blur effect, Chinese/multiline text rasterization, numbered marker, snapshot undo/redo/clear, slicing budgets/overlap/hash/rewrites, TOO_MANY_TILES, UNSPLITABLE_WIDTH, unique save filename suffix, synthetic constant/nonconstant shift, tail duplicate/no-scroll, fixed-header simulation, composed continuous content, manual up/down bidirectional stitching (prepend top, append bottom, no duplicate on scroll-back, lost-overlap detection), auto/manual preview builders and viewport tracking |
+| Native `--selftest` | 32/32 checks passed | hotkey parser, circle alpha (corners 0, center 255, antialiased edge), circle annotation clipping + alpha restoration, PNG encode/decode roundtrip (alpha and opaque), all eight annotation kinds flattened, mosaic block effect, blur effect, Chinese/multiline text rasterization, numbered marker, snapshot undo/redo/clear, slicing budgets/overlap/hash/rewrites, TOO_MANY_TILES, UNSPLITABLE_WIDTH, unique save filename suffix, synthetic constant/nonconstant shift, tail duplicate/no-scroll, fixed-header simulation, composed continuous content, manual up/down bidirectional stitching (prepend top, append bottom, no duplicate on scroll-back, lost-overlap detection), auto/manual preview builders and viewport tracking, whole-history locator hit, direction-hint gate against false downward append |
 | Native clipboard check (`--clipboard-selftest`) | passed | PNG custom format present and byte-exact, `Format17`/DIBV5 present, Bitmap format present; previous clipboard attempted to be restored |
 | `node test/native/helper-protocol.mjs` | passed | real compiled helper: ready, invalid hotkey rejected, hotkey switch, invalid network folder rejected, shutdown exits, re-registering same combination after shutdown proves release |
 | Native helper window audit (`node test/native/helper-window-audit.mjs`) | passed | ready helper process has `MainWindowHandle=0` and empty title; no accidental blank message-pump window |
 
-Build: `npm run build` succeeds. Native compiler: .NET Framework 4.x `csc.exe` (C# 5), one unsigned WinForms/GDI+ exe (about 165 KiB after the v1.3 live preview).
+Build: `npm run build` succeeds. Native compiler: .NET Framework 4.x `csc.exe` (C# 5), one unsigned WinForms/GDI+ exe (177,152 bytes after v1.4).
 
 ## Live runtime evidence
 
@@ -48,8 +48,8 @@ Build: `npm run build` succeeds. Native compiler: .NET Framework 4.x `csc.exe` (
 | AC-10 | Unverified | Client checks phase/subagent/removed/upload access/modal/attachment count and shows stable-code error + clipboard hint; no live locked-composer test. |
 | AC-11 | Partial | Real `RegisterHotKey` registration (`Alt+A`) confirmed by helper ready state; background hotkey capture, DSH restore and composer attachment not live tested. |
 | AC-12 | Partial | Real JVM/Win32 helper protocol confirms switching keys and releasing old key on shutdown; Host unit tests confirm candidate is tried before persistence and conflict keeps old key; recorder UI not live tested. |
-| AC-13 | Partial | v1.2 adds native layout coverage for the mode chooser (Manual primary / Auto secondary / Select again / Cancel) and manual-phase card; `--selftest` covers bidirectional manual stitching and lost-overlap detection. v1.1 covers the explicit ready state, scrolling/paused/generating/error/cancel-confirm cards, Space/Esc keyboard paths, global hook installation, callbacks, placement outside selection and full-screen fallback. Real DSH/Chromium/Word/Explorer scrolling was still not exercised because desktop-control approval timed out. |
-| AC-14 | Partial | Inline `LONG_NO_SCROLL`/`LONG_SCROLL_TOO_FAST`/build-failure recovery states and callback paths pass native selftests; stable-three-frame auto detection with progressive grace and worker pause during cancel confirmation are implemented and code-reviewed. Live cancel/error interaction was not exercised. |
+| AC-13 | Partial | v1.4 adds direction-gated manual stitching: wheel watcher install/release selftest, period-200 repeated-content reverse test (`added=0`, viewTop recedes), whole-history locator on a no-overlap jump (`viewTop=-180`, total unchanged), and the manual ambiguity card state. v1.2/v1.1 layout coverage, preview builders, bidirectional stitching, ready/scroll/pause/generate/error/cancel-confirm cards and placement tests remain. Real DSH/Word/Explorer scrolling was not live-exercised (desktop-control approval timed out); the real 876×3217 screenshot frame probe confirmed correct reverse dedupe against the current build. |
+| AC-14 | Partial | Inline `LONG_NO_SCROLL`/build-failure recovery and ambiguity states pass native selftests; ambiguous manual frames no longer stop capture after six tries — they are skipped with a card prompt and retained as a finish warning (`LONG_UNCONFIRMED_SKIPPED`). Stable-three-frame auto detection, preview cleanup, and worker pause during cancel confirmation remain. Live cancel/error interaction was not exercised. |
 | AC-15 | Partial | v1.1 layout test confirms the long-image thumbnail navigator appears above the dock, a warning/oversized notice is shown in the status area with folder tooltip, and scrolling to the end leaves imageBottom (640) above dockTop (650). Annotation flatten/safe-single paths pass native selftests. Real long capture was not run. |
 | AC-16 | Partial | Full original unique save, overlap tile plan, per-tile byte/pixel/edge budgets and hashes verified in native selftest/JS planner; actual composer multi-image delivery not run. |
 | AC-17 | Partial | TOO_MANY_TILES, UNSPLITABLE_WIDTH, save/encode failure paths implemented; selftest verifies rejection codes; savedPath/clipboard/no partial tile logic in Host/client. Live end-to-end not run. |
@@ -227,3 +227,43 @@ User asked for a real-time preview while scrolling to judge whether the capture 
 ### v1.3 not yet visually verified
 
 - Live DSH mouse-wheel session with preview updating in sync (pixel-level perceived latency), preview placement over a real selection, and WDA exclusion of the live preview while scrolling. CUA access to the DSH window still times out; the preview was rendered in-process with the real screenshot and the worker update path was source/state reviewed and covered by builder/UI-form selftests only.
+
+## Eighth round: manual reverse-scroll dedupe v1.4
+
+User reported that reverse (upward) mouse-wheel scrolling in manual mode kept appending downward, and asked to first check whether the content already appeared and skip it. A `/grill` design interview settled the rules before code changes: wheel direction + content matching; auto-prepend truly new content above the start; compare against the whole stitched image; ambiguous frames are not appended but keep listening; wheel direction is a hard gate; identical repeated layouts prefer adjacent continuity; ambiguity at Finish is allowed with warning; captured content is read-only; only the manual mode changes.
+
+### Root cause / reproduction (real 876×3217 screenshot)
+
+- The old `ManualLongAccumulator.AddFrame` tried the downward shift first and accepted it whenever positive. On the real screenshot, reverse y=1000→800 produced downward candidate 70 (false) and upward 200 (true); y=800→600 produced down=55 (false), up=200 (true). It therefore set direction +1 and appended new bottom rows.
+- `FrameMatcher.AnalyzeShift` confidence on the same pairs: true direction match=1.000, mean≈0; false direction about match 0.87–0.92, mean 8–14. This made a quality-gated candidate selection feasible.
+
+### Implemented
+
+- **Wheel direction hard gate:** new `native/WheelInputWatcher.cs` observes `WH_MOUSE_LL`/`WM_MOUSEWHEEL` only (calls `CallNextHookEx`, never blocks input), stores the latest delta sign and timestamp (≈900ms relevance window). The manual worker calibrates `wheelMap = direction * wheelSign` on the first unambiguous matched motion (so natural/inverted wheel settings work), then passes `directionHint = wheelSign * wheelMap` to `AddFrame(current,hint,out direction)`. Keyboard/scrollbar/touchpad without wheel signal use hint 0 and bidirectional content matching. Watcher is released through `CloseLongPreview`→`CloseWheelWatcher` on all exits.
+- **Confidence-gated direction:** `FrameMatcher.AnalyzeShift` now returns shift + Match + Mean. No-hint direction picks only a confident margin (`Quality = Match − Mean/100`, gap≥0.04); all chosen candidates require Match≥0.90. A hint gates direction first; weak evidence falls to history lookup/ambiguity.
+- **Already-seen detection against whole stitched image:** candidate viewport inside `[minTop,maxBottom]` moves only `viewTop` and returns added=0 (preview blue box follows via `LastViewportChanged`). Reliable continuity (Match≥0.95 or strong margin) is required before extending a boundary; unreliable candidates first call `TryLocateInHistory`, which lazily caches `Compose()` and uses `FrameMatcher.FindBestVerticalOffset` sampled full-image matching (accept match≥0.94, mean≤8). A jump directly back into old content (e.g., scrollbar) is recognized without appending. Truly new above-start frames prepend only when reliably continuing beyond `minTop`; content inside captured area is never rewritten.
+- **Ambiguity:** if neither direction nor history can confirm, `lastAmbiguousFrame` is remembered, `LastFrameAmbiguous=true`, `HasUnconfirmedSkipped=true`, `previousFrame` stays at last confirmed frame; nothing appended. Repeated identical unresolved frames short-circuit. State card switches via `ShowManual(progress,true)` to amber “内容相似，本次未追加”, keeps listening, and restores normal title when aligned again. `previousFrame` alignment may recover by scrolling back to the last confirmed view.
+- **Finish with warning:** at Finish the manual worker builds warning message/code: limit keeps `LONG_LIMIT_REACHED`; if any ambiguity occurred it sets warning code `LONG_UNCONFIRMED_SKIPPED` (message merged if both) so the editor status bar and client success notice show that some unconfirmed content was skipped and the long screenshot may be incomplete. `CaptureSession.WarningCode` carries the code through; `src/client/app.js` `buildSuccessNotice` handles it; zh/en `notice.success.unconfirmedSkipped` added and client rebuilt.
+- **Preview on viewport-only movement:** worker now calls `PostManualPreview` when `acc.LastViewportChanged` is true even with added=0 (previous code only when added>0), so blue viewport box visibly moves upward during reversed revisits without growing the stitched image.
+- Old `LONG_SCROLL_TOO_FAST` stop-after-6 path is no longer triggered by manual worker; ambiguity continues listening. Auto mode untouched.
+
+### v1.4 automated evidence
+
+- Real screenshot frame probe (temporary C# referencing final helper; removed after):
+  - hint=+1 down 200→400→600→800→1000: added 200 each, total 1400, viewTop 800.
+  - hint=−1 reverse 1000→800→600→400→200: every step dir=−1, shift=200, added=0, total stays 1400, viewTop 800→600→400→200→0.
+  - hint=−1 above start 200→100→0: prepended 100 each, total 1600, viewTop −100→−200.
+  - hint=0 no-wheel fallback: down 200→400→600, reverse 600→400→200 each correct; dedupe works.
+  - Scrollbar-like jump from y1000 to y400 (no adjacent overlap): history locator returns dir=0, added=0, total stays1400, viewTop=200, LastViewportChanged=true.
+- Native `--selftest`: **32/32** passed. New/updated checks:
+  - `manual_history_locator_recognizes_already_captured_jump`: added=0, dir=0, viewTop=-180, viewportTop=0, total unchanged 580.
+  - `manual_reverse_direction_gate_prevents_false_down_append`: periodic-200 source; down adds 100 twice, reverse hint=−1 adds 0, dir=−1, total=420, viewTop=100, ambiguous=False.
+  - `manual_matcher_distinguishes_unchanged_from_lost_overlap` now also requires LastFrameAmbiguous && HasUnconfirmedSkipped for the far frame.
+- `--layout-selftest`: **12/12** passed; new `wheel_direction_watcher_installs_and_releases` (installed=True, recentEmpty=True); control-card check now includes `manualAmbiguity=True`.
+- `--focus-selftest`: 2/2; JS `npm test`: 24/24; helper protocol and window audit pass.
+- Build: native exe 177,152 bytes SHA-256 `0B897EDD6798FEEF9F2F58FE7BAE8257E767B42ED8BF3CA5DC94D29E7A464AB6`; client.js rebuilt 76,456 bytes.
+- Live profile after disable/re-enable: helper PID 23520 (parent 16940), responding, `MainWindowHandle=0`, empty title, SHA-256 equals workspace; `include:dsh-screenshot` active and client slots remain active.
+
+### v1.4 not yet visually verified
+
+- Actual mouse-wheel reverse interaction in the live DSH window, calibration with natural/inverted scrolling, scrollbar/keyboard fallback, ambiguous warning visuals and finish warning toast were exercised by native/protocol state tests and a real-screenshot accumulator probe only; CUA access to DSH still times out. Temporary probe files were removed.

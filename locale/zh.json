@@ -43,6 +43,7 @@
   "notice.success.savedPath": "完整原图已保存至：{path}",
   "notice.success.clipboardFailed": "未能复制到剪贴板，请重新截屏或手动保存。",
   "notice.success.limit": "已达到单次长截屏上限，已保留当前有效内容。",
+  "notice.success.unconfirmedSkipped": "有部分滚动内容未能确认是否已出现，已跳过；长图可能不完整，建议返回重新截取。",
   "notice.attach.title": "图片已复制到剪贴板",
   "notice.attach.detail.NO_ATTACH_TARGET": "未找到可用的输入区。请打开一个对话，在输入框按 Ctrl+V 粘贴，或重新截屏。",
   "notice.attach.detail.COMPOSER_BUSY": "输入区正在提交或发送，暂时不能添加图片。请稍候在输入框按 Ctrl+V 粘贴。",

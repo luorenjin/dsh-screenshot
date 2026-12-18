@@ -404,6 +404,15 @@ namespace DshScreenshot
                             AddCheck(r, "manual_preview_builder_bounded_and_viewport_tracked", previewOk,
                                 preview == null ? "null" : preview.Width + "x" + preview.Height + " viewportTop=" + acc.ViewportTop);
                         }
+                        using (Bitmap jumpBack = Crop(source, 0, 120, 260, fh))
+                        {
+                            int before = acc.TotalHeight, jumpDir;
+                            int jumpAdded = acc.AddFrame(jumpBack, 0, out jumpDir);
+                            bool historyHit = jumpAdded == 0 && jumpDir == 0 && !acc.LastFrameAmbiguous && acc.LastViewportChanged
+                                && acc.ViewTop == -180 && acc.TotalHeight == before && acc.ViewportTop == 0;
+                            AddCheck(r, "manual_history_locator_recognizes_already_captured_jump", historyHit,
+                                "added=" + jumpAdded + " dir=" + jumpDir + " viewTop=" + acc.ViewTop + " viewportTop=" + acc.ViewportTop + " total=" + acc.TotalHeight);
+                        }
                     }
                     using (Bitmap initial = Crop(source, 0, 300, 260, fh))
                     using (Bitmap same = Crop(source, 0, 300, 260, fh))
@@ -414,9 +423,35 @@ namespace DshScreenshot
                         int sameAdded = acc.AddFrame(same, out dir);
                         bool sameQuiet = sameAdded == 0 && dir == 0 && !acc.LastFrameUnmatched;
                         int farAdded = acc.AddFrame(far, out dir);
-                        bool lostDetected = farAdded == 0 && dir == 0 && acc.LastFrameUnmatched;
+                        bool lostDetected = farAdded == 0 && dir == 0 && acc.LastFrameUnmatched && acc.LastFrameAmbiguous && acc.HasUnconfirmedSkipped;
                         AddCheck(r, "manual_matcher_distinguishes_unchanged_from_lost_overlap", sameQuiet && lostDetected,
                             "sameQuiet=" + sameQuiet + " lostDetected=" + lostDetected + " dir=" + dir);
+                    }
+                }
+            });
+
+            RunCheck(report, "manual_reverse_direction_gate", delegate(Dictionary<string, object> r)
+            {
+                using (Bitmap tile = MakePattern(260, 200, 41))
+                using (Bitmap source = new Bitmap(260, 1000, PixelFormat.Format32bppArgb))
+                {
+                    using (Graphics g = Graphics.FromImage(source))
+                    {
+                        for (int y = 0; y < 1000; y += 200) g.DrawImageUnscaled(tile, 0, y);
+                    }
+                    using (Bitmap initial = Crop(source, 0, 200, 260, 220))
+                    using (ManualLongAccumulator acc = new ManualLongAccumulator(initial, new ImageLimits()))
+                    {
+                        int dir;
+                        int d1 = 0, d2 = 0, d3 = 0;
+                        using (Bitmap f = Crop(source, 0, 300, 260, 220)) d1 = acc.AddFrame(f, 1, out dir);
+                        using (Bitmap f = Crop(source, 0, 400, 260, 220)) d2 = acc.AddFrame(f, 1, out dir);
+                        int beforeTotal = acc.TotalHeight, beforeView = acc.ViewTop;
+                        using (Bitmap f = Crop(source, 0, 300, 260, 220)) d3 = acc.AddFrame(f, -1, out dir);
+                        bool gated = d1 == 100 && d2 == 100 && d3 == 0 && dir == -1 && acc.TotalHeight == beforeTotal
+                            && acc.ViewTop == beforeView - 100 && !acc.LastFrameAmbiguous && acc.LastViewportChanged;
+                        AddCheck(r, "manual_reverse_direction_gate_prevents_false_down_append", gated,
+                            "added=" + d1 + "," + d2 + "," + d3 + " dir=" + dir + " total=" + acc.TotalHeight + " viewTop=" + acc.ViewTop + " ambiguous=" + acc.LastFrameAmbiguous);
                     }
                 }
             });
@@ -575,9 +610,11 @@ namespace DshScreenshot
                     AddCheck(report, "long_navigator_visible_above_dock", navOk, "navigator=" + nav + " dock=" + dock);
                     bool noticeOk = form.StatusTextForTest == "超长图预告：确认后保存原图并分片" && form.StatusTooltipForTest.Contains("C:\\Pictures\\DSH Screenshots");
                     AddCheck(report, "long_oversized_notice_visible_with_folder_tooltip", noticeOk, "status=" + form.StatusTextForTest);
-                    form.ScrollCanvasToEndForTest();
                     form.LayoutDockForTest();
+                    form.ScrollCanvasToEndForTest();
                     Application.DoEvents();
+                    form.LayoutDockForTest();
+                    form.ScrollCanvasToEndForTest();
                     RectangleF imageEnd = form.ImageBoundsForTest;
                     bool clearsDock = imageEnd.Bottom <= dock.Top + 1f && imageEnd.Bottom >= dock.Top - (int)(24 * form.UiScaleForTest);
                     AddCheck(report, "long_dock_does_not_cover_image_end", clearsDock, "imageBottom=" + imageEnd.Bottom + " dockTop=" + dock.Top);
@@ -612,6 +649,13 @@ namespace DshScreenshot
                         preview.Close();
                         Application.DoEvents();
                     }
+                }
+                using (WheelInputWatcher watcher = new WheelInputWatcher())
+                {
+                    bool installed = watcher.Install();
+                    bool recentEmpty = watcher.RecentDeltaSign(900) == 0;
+                    watcher.Dispose();
+                    AddCheck(report, "wheel_direction_watcher_installs_and_releases", installed && recentEmpty, "installed=" + installed + " recentEmpty=" + recentEmpty);
                 }
                 {
                     bool splittable, narrowSplittable;
@@ -648,6 +692,9 @@ namespace DshScreenshot
                         bar.ShowManual("已捕获 2 屏 · 约 1,000 px");
                         bool manualOk = bar.PhaseForTest == LongControlsPhase.Manual && !bar.SecondaryVisibleForTest && !bar.QuaternaryVisibleForTest
                             && bar.TitleForTest.Contains("手动");
+                        bar.ShowManual("已捕获 2 屏 · 约 1,000 px", true);
+                        bool manualAmbiguityOk = bar.PhaseForTest == LongControlsPhase.Manual && bar.PrimaryVisibleForTest
+                            && bar.TitleForTest.Contains("相似");
                         bar.ClickPrimaryForTest();
                         bool manualFinishOk = finishCount == 1;
                         bar.ShowPreparing(selection.Width, selection.Height);
@@ -681,8 +728,8 @@ namespace DshScreenshot
                         bool generatingOk = bar.PhaseForTest == LongControlsPhase.Generating && !bar.PrimaryVisibleForTest && bar.TitleForTest.Contains("底部") && bar.MetaForTest.Contains("4,500");
                         bar.PositionNear(monitor, monitor);
                         bool fallbackOk = !bar.PlacedOutsideSelectionForTest && monitor.Contains(bar.Bounds);
-                        AddCheck(report, "long_controls_states_callbacks_and_escape_paths", prepared && startManualOk && manualOk && manualFinishOk && startAutoOk && scrollingOk && finishOk && pausedOk && resumeOk && spaceOk && escapeOk && errorOk && reselectOk && confirmOk && discardOk && keepOk && generatingOk,
-                            "prepared=" + prepared + " buttons=" + bPrimary + "," + bSecondary + "," + bTertiary + "," + bQuaternary + " startManual=" + startManualOk + " manual=" + manualOk + " manualFinish=" + manualFinishOk + " startAuto=" + startAutoOk + " scrolling=" + scrollingOk + " finish=" + finishOk + " paused=" + pausedOk + " resume=" + resumeOk + " space=" + spaceOk + " escape=" + escapeOk + " error=" + errorOk + " reselect=" + reselectOk + " confirm=" + confirmOk + " discard=" + discardOk + " keep=" + keepOk + " generating=" + generatingOk);
+                        AddCheck(report, "long_controls_states_callbacks_and_escape_paths", prepared && startManualOk && manualOk && manualAmbiguityOk && manualFinishOk && startAutoOk && scrollingOk && finishOk && pausedOk && resumeOk && spaceOk && escapeOk && errorOk && reselectOk && confirmOk && discardOk && keepOk && generatingOk,
+                            "prepared=" + prepared + " buttons=" + bPrimary + "," + bSecondary + "," + bTertiary + "," + bQuaternary + " startManual=" + startManualOk + " manual=" + manualOk + " manualAmbiguity=" + manualAmbiguityOk + " manualFinish=" + manualFinishOk + " startAuto=" + startAutoOk + " scrolling=" + scrollingOk + " finish=" + finishOk + " paused=" + pausedOk + " resume=" + resumeOk + " space=" + spaceOk + " escape=" + escapeOk + " error=" + errorOk + " reselect=" + reselectOk + " confirm=" + confirmOk + " discard=" + discardOk + " keep=" + keepOk + " generating=" + generatingOk);
                         AddCheck(report, "long_controls_fallback_pins_inside_full_screen_selection", fallbackOk, "bounds=" + bar.Bounds + " monitor=" + monitor);
                     }
                 }

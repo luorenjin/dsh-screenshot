@@ -9,7 +9,14 @@ namespace DshScreenshot
 {
     public static class FrameMatcher
     {
-        private static byte[] ReadPixels(Bitmap bitmap, out int stride)
+        public struct ShiftAnalysis
+        {
+            public int Shift;
+            public double Match;
+            public double Mean;
+        }
+
+        internal static byte[] ReadPixels(Bitmap bitmap, out int stride)
         {
             Rectangle rect = new Rectangle(0, 0, bitmap.Width, bitmap.Height);
             BitmapData data = bitmap.LockBits(rect, ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
@@ -25,11 +32,81 @@ namespace DshScreenshot
 
         public static int EstimateShift(Bitmap previous, Bitmap current)
         {
+            return AnalyzeShift(previous, current).Shift;
+        }
+
+        public static ShiftAnalysis AnalyzeShift(Bitmap previous, Bitmap current)
+        {
+            ShiftAnalysis result = new ShiftAnalysis();
+            if (previous == null || current == null || previous.Width != current.Width || previous.Height != current.Height) return result;
             int stride;
             byte[] prev = ReadPixels(previous, out stride);
             int currentStride;
             byte[] cur = ReadPixels(current, out currentStride);
-            return EstimateShift(prev, stride, cur, currentStride, previous.Width, previous.Height);
+            int width = previous.Width, height = previous.Height;
+            if (width <= 0 || height <= 0) return result;
+            int xStep = Math.Max(1, width / 56);
+            int identicalSamples = 0, identicalTotal = 0;
+            for (int y = 0; y < height; y += Math.Max(1, height / 48))
+            {
+                for (int x = 0; x < width; x += xStep)
+                {
+                    int pi = y * stride + x * 4;
+                    int ci = y * currentStride + x * 4;
+                    int diff = Math.Abs(prev[pi] - cur[ci]) + Math.Abs(prev[pi + 1] - cur[ci + 1]) + Math.Abs(prev[pi + 2] - cur[ci + 2]);
+                    identicalTotal++;
+                    if (diff <= 9) identicalSamples++;
+                }
+            }
+            if (identicalTotal > 0 && identicalSamples >= identicalTotal * 0.985) { result.Match = 1.0; return result; }
+            int minOverlap = Math.Max(12, height / 5);
+            int maxShift = Math.Max(1, height - minOverlap);
+            if (maxShift > (int)(height * 0.72)) maxShift = Math.Max(1, (int)(height * 0.72));
+            for (int shift = 4; shift <= maxShift; shift++)
+            {
+                int overlapRows = height - shift;
+                int headerSkip = Math.Min(Math.Max(4, height / 18), Math.Max(0, overlapRows / 3));
+                int sampleRows = overlapRows - headerSkip;
+                if (sampleRows < 6) continue;
+                int yStep = Math.Max(1, sampleRows / 48);
+                int matched = 0, total = 0;
+                double sum = 0, lumSum = 0, lumSq = 0;
+                for (int y = headerSkip; y < overlapRows; y += yStep)
+                {
+                    int prevRow = (y + shift) * stride;
+                    int curRow = y * currentStride;
+                    for (int x = 0; x < width; x += xStep)
+                    {
+                        int pi = prevRow + x * 4;
+                        int ci = curRow + x * 4;
+                        int d = Math.Abs(prev[pi] - cur[ci]) + Math.Abs(prev[pi + 1] - cur[ci + 1]) + Math.Abs(prev[pi + 2] - cur[ci + 2]);
+                        sum += d / 3.0;
+                        double lum = (cur[ci] + cur[ci + 1] + cur[ci + 2]) / 3.0;
+                        lumSum += lum;
+                        lumSq += lum * lum;
+                        total++;
+                        if (d <= 30) matched++;
+                    }
+                }
+                if (total < 16) continue;
+                double mean = sum / total;
+                double lumMean = lumSum / total;
+                double variance = lumSq / total - lumMean * lumMean;
+                double match = (double)matched / (double)total;
+                if (variance < 6.0) continue;
+                if (match >= 0.62 && mean <= 20.0)
+                {
+                    bool better = match > result.Match + 0.015 || (Math.Abs(match - result.Match) <= 0.015 && mean < result.Mean);
+                    if (better)
+                    {
+                        result.Match = match;
+                        result.Mean = mean;
+                        result.Shift = shift;
+                    }
+                }
+            }
+            if (result.Shift == 0) result.Mean = double.MaxValue;
+            return result;
         }
 
         /// <summary>Cheap sampled change check used to distinguish an unchanged frame from lost overlap.</summary>
@@ -55,6 +132,65 @@ namespace DshScreenshot
                 }
             }
             return identicalTotal == 0 || identicalSamples < identicalTotal * 0.985;
+        }
+
+        /// <summary>
+        /// Locate a whole frame vertically inside an already stitched image using sampled pixel
+        /// evidence. Returns the best candidate; callers apply their own confidence threshold.
+        /// </summary>
+        public static bool FindBestVerticalOffset(Bitmap haystack, Bitmap needle, out int bestTop, out double bestMatch, out double bestMean)
+        {
+            bestTop = -1; bestMatch = 0; bestMean = double.MaxValue;
+            if (haystack == null || needle == null || haystack.Width != needle.Width) return false;
+            int w = needle.Width, h = needle.Height;
+            int maxTop = haystack.Height - h;
+            if (w <= 0 || h <= 0 || maxTop < 0) return false;
+            int hStride, nStride;
+            byte[] hay = ReadPixels(haystack, out hStride);
+            byte[] cur = ReadPixels(needle, out nStride);
+            int xStep = Math.Max(1, w / 32);
+            int yStart = Math.Min(h - 1, Math.Max(0, h / 20));
+            int yStep = Math.Max(1, (h - yStart) / 28);
+            double lumSum = 0, lumSq = 0;
+            int lumCount = 0;
+            for (int y = yStart; y < h; y += yStep)
+            {
+                for (int x = 0; x < w; x += xStep)
+                {
+                    int i = y * nStride + x * 4;
+                    double lum = (cur[i] + cur[i + 1] + cur[i + 2]) / 3.0;
+                    lumSum += lum; lumSq += lum * lum; lumCount++;
+                }
+            }
+            if (lumCount == 0) return false;
+            double lumMean = lumSum / lumCount;
+            if (lumSq / lumCount - lumMean * lumMean < 6.0) return false;
+            for (int top = 0; top <= maxTop; top++)
+            {
+                int matched = 0, total = 0;
+                double sum = 0;
+                for (int y = yStart; y < h; y += yStep)
+                {
+                    int hi = (top + y) * hStride;
+                    int ni = y * nStride;
+                    for (int x = 0; x < w; x += xStep)
+                    {
+                        int hp = hi + x * 4, np = ni + x * 4;
+                        int d = Math.Abs(hay[hp] - cur[np]) + Math.Abs(hay[hp + 1] - cur[np + 1]) + Math.Abs(hay[hp + 2] - cur[np + 2]);
+                        sum += d / 3.0;
+                        total++;
+                        if (d <= 30) matched++;
+                    }
+                }
+                if (total == 0) continue;
+                double match = (double)matched / total;
+                double mean = sum / total;
+                if (match > bestMatch + 0.0001 || (Math.Abs(match - bestMatch) <= 0.0001 && mean < bestMean))
+                {
+                    bestTop = top; bestMatch = match; bestMean = mean;
+                }
+            }
+            return bestTop >= 0;
         }
 
         /**
@@ -298,9 +434,15 @@ namespace DshScreenshot
         private int minTop;
         private int maxBottom;
         private int viewTop;
+        private Bitmap historyCache;
+        private Bitmap lastAmbiguousFrame;
+        private bool historyDirty = true;
         public int TotalHeight;
         public bool LimitReached;
         public bool LastFrameUnmatched;
+        public bool LastFrameAmbiguous;
+        public bool LastViewportChanged;
+        public bool HasUnconfirmedSkipped;
         public int FramesAdded;
         public int LastShift;
 
@@ -369,74 +511,215 @@ namespace DshScreenshot
             return strip;
         }
 
+        private void RememberFrame(Bitmap current)
+        {
+            if (lastAmbiguousFrame != null) { try { lastAmbiguousFrame.Dispose(); } catch { } lastAmbiguousFrame = null; }
+            previousFrame.Dispose();
+            previousFrame = CloneCurrent(current);
+        }
+
+        private void MarkAmbiguous(Bitmap current)
+        {
+            LastFrameUnmatched = true;
+            LastFrameAmbiguous = true;
+            HasUnconfirmedSkipped = true;
+            if (lastAmbiguousFrame != null) { try { lastAmbiguousFrame.Dispose(); } catch { } }
+            lastAmbiguousFrame = CloneCurrent(current);
+        }
+
+        private void InvalidateHistory()
+        {
+            historyDirty = true;
+            if (historyCache != null) { try { historyCache.Dispose(); } catch { } historyCache = null; }
+        }
+
+        private static double Confidence(FrameMatcher.ShiftAnalysis value)
+        {
+            return value.Shift > 0 ? value.Match - value.Mean / 100.0 : 0.0;
+        }
+
+        /// <summary>
+        /// Recognize a frame that has already appeared anywhere in the stitched image. This is
+        /// used when adjacent-frame shift matching gives no trustworthy direction (large jumps,
+        /// scrollbar drags, or ambiguous repeated layouts).
+        /// </summary>
+        public bool TryLocateInHistory(Bitmap current, out int locatedViewTop)
+        {
+            locatedViewTop = viewTop;
+            if (current == null || TotalHeight < height) return false;
+            if (historyCache == null || historyDirty)
+            {
+                try { historyCache = Compose(); historyDirty = false; }
+                catch { historyDirty = true; return false; }
+            }
+            int top;
+            double match, mean;
+            if (!FrameMatcher.FindBestVerticalOffset(historyCache, current, out top, out match, out mean)) return false;
+            if (match < 0.94 || mean > 8.0) return false;
+            locatedViewTop = top + minTop;
+            return true;
+        }
+
         /// <summary>
         /// Direction: +1 means the viewport moved down (new rows at the bottom), -1 means it moved up
         /// (new rows at the top), 0 means no reliable movement. Returns newly captured pixel rows.
         /// </summary>
         public int AddFrame(Bitmap current, out int direction)
         {
+            return AddFrame(current, 0, out direction);
+        }
+
+        /// <summary>
+        /// directionHint: +1 only allow downward candidates, -1 only upward, 0 try both.
+        /// The hint comes from calibrated mouse-wheel direction and is a hard gate when present.
+        /// </summary>
+        public int AddFrame(Bitmap current, int directionHint, out int direction)
+        {
             direction = 0;
             LastShift = 0;
             LastFrameUnmatched = false;
+            LastFrameAmbiguous = false;
+            LastViewportChanged = false;
             if (current == null || current.Width != width || current.Height != height) return 0;
-            int downShift = FrameMatcher.EstimateShift(previousFrame, current);
-            int upShift = 0;
-            if (downShift <= 0) upShift = FrameMatcher.EstimateShift(current, previousFrame);
-            if (downShift <= 0 && upShift <= 0)
+            if (!FrameMatcher.FramesDiffer(previousFrame, current))
             {
-                LastFrameUnmatched = FrameMatcher.FramesDiffer(previousFrame, current);
+                if (lastAmbiguousFrame != null) { lastAmbiguousFrame.Dispose(); lastAmbiguousFrame = null; }
                 return 0;
             }
-            int added = 0;
-            if (downShift > 0)
+            if (lastAmbiguousFrame != null && !FrameMatcher.FramesDiffer(lastAmbiguousFrame, current))
             {
-                direction = 1;
-                LastShift = downShift;
-                viewTop += downShift;
-                int newBottom = viewTop + height;
-                if (newBottom > maxBottom)
+                // Same unresolved frame again: remember where to continue waiting without
+                // re-running expensive matching, and never append it.
+                LastFrameUnmatched = true;
+                LastFrameAmbiguous = true;
+                return 0;
+            }
+            FrameMatcher.ShiftAnalysis down = FrameMatcher.AnalyzeShift(previousFrame, current);
+            FrameMatcher.ShiftAnalysis up = FrameMatcher.AnalyzeShift(current, previousFrame);
+            int chosenDir = 0;
+            FrameMatcher.ShiftAnalysis chosen = new FrameMatcher.ShiftAnalysis();
+            if (directionHint > 0)
+            {
+                if (down.Shift > 0) { chosenDir = 1; chosen = down; }
+            }
+            else if (directionHint < 0)
+            {
+                if (up.Shift > 0) { chosenDir = -1; chosen = up; }
+            }
+            else
+            {
+                bool hasDown = down.Shift > 0, hasUp = up.Shift > 0;
+                if (hasDown && !hasUp) { chosenDir = 1; chosen = down; }
+                else if (hasUp && !hasDown) { chosenDir = -1; chosen = up; }
+                else if (hasDown && hasUp)
                 {
-                    int delta = newBottom - maxBottom;
-                    if (delta > downShift) delta = downShift;
-                    if ((long)TotalHeight + delta > maxHeight) LimitReached = true;
-                    else
+                    double qd = Confidence(down), qu = Confidence(up);
+                    double best = Math.Max(qd, qu);
+                    if (Math.Abs(qd - qu) >= 0.04 && best >= 0.85)
                     {
-                        Bitmap strip = CropStrip(current, height - delta, width, delta);
-                        bottomStrips.Add(strip);
-                        maxBottom += delta;
-                        TotalHeight += delta;
-                        FramesAdded++;
-                        added = delta;
-                        if (TotalHeight + Math.Min(64, height / 8) >= maxHeight) LimitReached = true;
+                        chosenDir = qd > qu ? 1 : -1;
+                        chosen = qd > qu ? down : up;
                     }
                 }
             }
-            else if (upShift > 0)
+            // A direction hint only gates the candidate search; the content must still carry a
+            // credible match. Weak evidence is left unresolved for the history lookup / prompt.
+            if (chosenDir != 0 && chosen.Match < 0.90) chosenDir = 0;
+            if (chosenDir != 0)
             {
-                direction = -1;
-                LastShift = upShift;
-                viewTop -= upShift;
-                int newTop = viewTop;
-                if (newTop < minTop)
+                int oldViewTop = viewTop;
+                int proposed = oldViewTop + (chosenDir > 0 ? chosen.Shift : -chosen.Shift);
+                bool insideCaptured = proposed >= minTop && proposed + height <= maxBottom;
+                if (insideCaptured)
                 {
-                    int delta = minTop - newTop;
-                    if (delta > upShift) delta = upShift;
-                    if ((long)TotalHeight + delta > maxHeight) LimitReached = true;
-                    else
+                    // Adjacent continuity proves this is already part of the stitched image:
+                    // move only the viewport, append nothing.
+                    viewTop = proposed;
+                    direction = chosenDir;
+                    LastShift = chosen.Shift;
+                    LastViewportChanged = viewTop != oldViewTop;
+                    RememberFrame(current);
+                    return 0;
+                }
+                double quality = Confidence(chosen);
+                double alternative = chosenDir > 0 ? Confidence(up) : Confidence(down);
+                bool reliable = chosen.Match >= 0.95 || (quality >= 0.85 && quality - alternative >= 0.04);
+                if (!reliable)
+                {
+                    int located;
+                    if (TryLocateInHistory(current, out located))
                     {
-                        Bitmap strip = CropStrip(current, 0, width, delta);
-                        topStrips.Add(strip);
-                        minTop -= delta;
-                        TotalHeight += delta;
-                        FramesAdded++;
-                        added = delta;
-                        if (TotalHeight + Math.Min(64, height / 8) >= maxHeight) LimitReached = true;
+                        viewTop = located;
+                        direction = chosenDir;
+                        LastShift = chosen.Shift;
+                        LastViewportChanged = viewTop != oldViewTop;
+                        RememberFrame(current);
+                        return 0;
+                    }
+                    MarkAmbiguous(current);
+                    return 0;
+                }
+                direction = chosenDir;
+                LastShift = chosen.Shift;
+                viewTop = proposed;
+                LastViewportChanged = viewTop != oldViewTop;
+                int added = 0;
+                if (chosenDir > 0)
+                {
+                    int newBottom = viewTop + height;
+                    if (newBottom > maxBottom)
+                    {
+                        int delta = newBottom - maxBottom;
+                        if (delta > chosen.Shift) delta = chosen.Shift;
+                        if ((long)TotalHeight + delta > maxHeight) LimitReached = true;
+                        else
+                        {
+                            Bitmap strip = CropStrip(current, height - delta, width, delta);
+                            bottomStrips.Add(strip);
+                            maxBottom += delta;
+                            TotalHeight += delta;
+                            FramesAdded++;
+                            added = delta;
+                            InvalidateHistory();
+                            if (TotalHeight + Math.Min(64, height / 8) >= maxHeight) LimitReached = true;
+                        }
                     }
                 }
+                else
+                {
+                    int newTop = viewTop;
+                    if (newTop < minTop)
+                    {
+                        int delta = minTop - newTop;
+                        if (delta > chosen.Shift) delta = chosen.Shift;
+                        if ((long)TotalHeight + delta > maxHeight) LimitReached = true;
+                        else
+                        {
+                            Bitmap strip = CropStrip(current, 0, width, delta);
+                            topStrips.Add(strip);
+                            minTop -= delta;
+                            TotalHeight += delta;
+                            FramesAdded++;
+                            added = delta;
+                            InvalidateHistory();
+                            if (TotalHeight + Math.Min(64, height / 8) >= maxHeight) LimitReached = true;
+                        }
+                    }
+                }
+                RememberFrame(current);
+                return added;
             }
-            previousFrame.Dispose();
-            previousFrame = CloneCurrent(current);
-            return added;
+            int historyTop;
+            if (TryLocateInHistory(current, out historyTop))
+            {
+                int old = viewTop;
+                viewTop = historyTop;
+                LastViewportChanged = viewTop != old;
+                RememberFrame(current);
+                return 0;
+            }
+            MarkAmbiguous(current);
+            return 0;
         }
 
         public Bitmap Compose()
@@ -468,6 +751,8 @@ namespace DshScreenshot
         {
             if (initialFrame != null) initialFrame.Dispose();
             if (previousFrame != null) previousFrame.Dispose();
+            if (historyCache != null) historyCache.Dispose();
+            if (lastAmbiguousFrame != null) lastAmbiguousFrame.Dispose();
             for (int i = 0; i < topStrips.Count; i++) topStrips[i].Dispose();
             for (int i = 0; i < bottomStrips.Count; i++) bottomStrips[i].Dispose();
             topStrips.Clear();

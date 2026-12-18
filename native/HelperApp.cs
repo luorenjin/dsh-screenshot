@@ -35,11 +35,13 @@ namespace DshScreenshot
         public string TempDir;
         public string State;
         public string Warning;
+        public string WarningCode;
         public SelectionOverlayForm Overlay;
         public AnnotationEditorForm Editor;
         public LongControlsForm Bar;
         public LongPreviewForm Preview;
         public bool PreviewUnavailable;
+        public WheelInputWatcher WheelWatcher;
         public Thread Worker;
         public Bitmap LongInitial;
         public Rectangle LongRegion;
@@ -582,8 +584,17 @@ namespace DshScreenshot
             try { bar.CloseSilently(); bar.Dispose(); } catch { }
         }
 
+        private void CloseWheelWatcher(CaptureSession s)
+        {
+            WheelInputWatcher watcher = s.WheelWatcher;
+            s.WheelWatcher = null;
+            if (watcher == null) return;
+            try { watcher.Dispose(); } catch { }
+        }
+
         private void CloseLongPreview(CaptureSession s)
         {
+            CloseWheelWatcher(s);
             LongPreviewForm preview = s.Preview;
             s.Preview = null;
             if (preview == null) return;
@@ -698,6 +709,10 @@ namespace DshScreenshot
             s.PauseRequested = false;
             s.FinishRequested = false;
             s.ResumeEvent.Set();
+            CloseWheelWatcher(s);
+            WheelInputWatcher wheelWatcher = new WheelInputWatcher();
+            if (wheelWatcher.Install()) s.WheelWatcher = wheelWatcher;
+            else wheelWatcher.Dispose();
             if (s.Bar != null && !s.Bar.IsDisposed) s.Bar.ShowManual(ManualProgress(1, s.LongRegion.Height));
             if (NativeMethods.IsWindow(s.TargetWindow)) NativeMethods.SetForegroundWindow(s.TargetWindow);
             Bitmap initial = s.LongInitial;
@@ -899,10 +914,11 @@ namespace DshScreenshot
             return notice;
         }
 
-        private void OpenEditor(CaptureSession s, Bitmap baseBitmap, bool circle, string warning)
+        private void OpenEditor(CaptureSession s, Bitmap baseBitmap, bool circle, string warning, string warningCode = null)
         {
             s.State = "editor";
             s.Warning = warning;
+            s.WarningCode = warningCode;
             string longNotice = null, longNoticeTip = null;
             if (s.Mode == CaptureModes.Long) longNotice = BuildLongOversizeNotice(s, baseBitmap, out longNoticeTip);
             AnnotationEditorForm editor = new AnnotationEditorForm(baseBitmap, circle, s.Mode, warning,
@@ -1063,10 +1079,11 @@ namespace DshScreenshot
                 }
                 acc.Dispose(); initial.Dispose();
                 string warning = limitEnded ? T("已达到单次长截屏上限，已保留当前有效内容。", "Scrolling capture reached its single-capture limit; the valid content so far was kept.") : null;
+                string warningCode = String.IsNullOrEmpty(warning) ? null : "LONG_LIMIT_REACHED";
                 // Keep the generating state visible long enough to read before the editor opens.
                 Thread.Sleep(450);
                 Bitmap delivered = stitched;
-                PostToUi(delegate { FinishLongSuccess(s, delivered, warning); });
+                PostToUi(delegate { FinishLongSuccess(s, delivered, warning, warningCode); });
             }
             catch
             {
@@ -1086,7 +1103,8 @@ namespace DshScreenshot
                 PostManualPreview(s, acc);
                 DateTime started = DateTime.UtcNow;
                 bool timeLimit = false;
-                int unmatchedStreak = 0;
+                int wheelMap = 0;
+                bool lastWasAmbiguous = false;
                 while (true)
                 {
                     if (s.CancelRequested || s.FinishRequested) break;
@@ -1095,23 +1113,38 @@ namespace DshScreenshot
                     Bitmap frame = null;
                     try { frame = ScreenCapturer.Capture(region); } catch { frame = null; }
                     if (frame == null) { Thread.Sleep(100); continue; }
+                    int wheelSign = 0;
+                    WheelInputWatcher watcher = s.WheelWatcher;
+                    if (watcher != null) wheelSign = watcher.RecentDeltaSign(900);
+                    // Direction is a hard gate once the wheel-sign mapping is calibrated.
+                    // Without a recent wheel event (keyboard, scrollbar, touchpad gap) use content matching only.
+                    int directionHint = (wheelSign != 0 && wheelMap != 0) ? wheelSign * wheelMap : 0;
                     int direction;
-                    int added = acc.AddFrame(frame, out direction);
+                    int added = acc.AddFrame(frame, directionHint, out direction);
                     frame.Dispose();
-                    if (acc.LastFrameUnmatched)
+                    if (wheelSign != 0 && wheelMap == 0 && direction != 0 && !acc.LastFrameAmbiguous)
                     {
-                        unmatchedStreak++;
-                        if (unmatchedStreak >= 6)
+                        // Calibrate once from an unambiguous motion so natural/inverted mouse settings work.
+                        wheelMap = direction * wheelSign;
+                    }
+                    if (acc.LastFrameAmbiguous)
+                    {
+                        if (!lastWasAmbiguous)
                         {
-                            acc.Dispose(); initial.Dispose();
-                            PostToUi(delegate { ShowLongProblem(s, "LONG_SCROLL_TOO_FAST"); });
-                            return;
+                            lastWasAmbiguous = true;
+                            string ambiguousProgress = ManualProgress(s.LongFramesCaptured, s.LongCapturedHeight);
+                            PostToUi(delegate { if (s.Bar != null && !s.Bar.IsDisposed) s.Bar.ShowManual(ambiguousProgress, true); });
                         }
                         Thread.Sleep(95);
                         continue;
                     }
-                    unmatchedStreak = 0;
-                    if (direction != 0 && added > 0)
+                    if (lastWasAmbiguous)
+                    {
+                        lastWasAmbiguous = false;
+                        string recoveredProgress = ManualProgress(s.LongFramesCaptured, s.LongCapturedHeight);
+                        PostToUi(delegate { if (s.Bar != null && !s.Bar.IsDisposed) s.Bar.ShowManual(recoveredProgress); });
+                    }
+                    if (acc.LastViewportChanged || added > 0)
                     {
                         int screens = Math.Max(1, (int)Math.Ceiling((double)acc.TotalHeight / Math.Max(1, region.Height)));
                         s.LongFramesCaptured = screens;
@@ -1148,10 +1181,22 @@ namespace DshScreenshot
                     return;
                 }
                 acc.Dispose(); initial.Dispose();
-                string warning = limitEnded ? T("已达到单次长截屏上限，已保留当前有效内容。", "Scrolling capture reached its single-capture limit; the valid content so far was kept.") : null;
+                string warning = null;
+                string warningCode = null;
+                if (limitEnded)
+                {
+                    warning = T("已达到单次长截屏上限，已保留当前有效内容。", "Scrolling capture reached its single-capture limit; the valid content so far was kept.");
+                    warningCode = "LONG_LIMIT_REACHED";
+                }
+                if (acc.HasUnconfirmedSkipped)
+                {
+                    string skipped = T("有部分滚动内容未能确认是否已出现，已跳过；长图可能不完整，建议重新截取。", "Some scrolled content could not be confirmed as new and was skipped; the long screenshot may be incomplete.");
+                    warning = String.IsNullOrEmpty(warning) ? skipped : warning + " " + skipped;
+                    warningCode = "LONG_UNCONFIRMED_SKIPPED";
+                }
                 Thread.Sleep(450);
                 Bitmap delivered = stitched;
-                PostToUi(delegate { FinishLongSuccess(s, delivered, warning); });
+                PostToUi(delegate { FinishLongSuccess(s, delivered, warning, warningCode); });
             }
             catch
             {
@@ -1207,14 +1252,14 @@ namespace DshScreenshot
             if (s.Bar != null && !s.Bar.IsDisposed) s.Bar.ShowError(title, guidance);
         }
 
-        private void FinishLongSuccess(CaptureSession s, Bitmap stitched, string warning)
+        private void FinishLongSuccess(CaptureSession s, Bitmap stitched, string warning, string warningCode = null)
         {
             if (session != s) { stitched.Dispose(); return; }
             if (s.CancelRequested) { stitched.Dispose(); CompleteCancel(s, true); return; }
             s.LongWorkerDone = true;
             CloseLongBar(s);
             CloseLongPreview(s);
-            OpenEditor(s, stitched, false, warning);
+            OpenEditor(s, stitched, false, warning, warningCode);
         }
 
         private void CompleteCancel(CaptureSession s, bool notifyHost)
@@ -1308,7 +1353,7 @@ namespace DshScreenshot
             if (!String.IsNullOrEmpty(s.Warning))
             {
                 Dictionary<string, object> warning = new Dictionary<string, object>();
-                warning["code"] = "LONG_LIMIT_REACHED";
+                warning["code"] = String.IsNullOrEmpty(s.WarningCode) ? "LONG_LIMIT_REACHED" : s.WarningCode;
                 warning["message"] = s.Warning;
                 res.Warnings.Add(warning);
             }

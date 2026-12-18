@@ -155,7 +155,7 @@ AnnotationEditorForm (full monitor, borderless, topmost, backdrop #1C1E22)
 - 确认取消前自动暂停 worker；选择继续时恢复进入确认前的状态（滚动中会恢复滚动，已暂停则保持暂停）。
 - 重新框选复用同一个 captureId / Host 会话：关闭状态卡、等待桌面重绘、重新冻结屏幕并打开选区遮罩，不重复上报 captureStarted。
 - 错误卡不再弹阻塞式 MessageBox，不展示内部错误码；原始错误只留在诊断/测试记录中。
-- 手动模式不注入轮询输入、不移动光标；用户滚轮向上时把新顶部条带前置，向下时把新底部条带追加，回滚已捕获区域不重复。约 95ms 采样一次；连续 6 次“画面变了但无可靠重叠”进入“滚动过快，未能对齐”错误卡（不生成缺段图）。手动模式约 5 分钟上限，Space 放行给目标窗口，只全局拦 Esc。
+- 手动模式不注入轮询输入、不移动光标；用户滚轮向上时把新顶部条带前置，向下时把新底部条带追加，回滚已捕获区域不重复。约 95ms 采样一次；方向改由滚轮方向校准+内容置信度硬门槛，无法确认的帧不追加并显示内联歧义提示继续监听（v1.4，见第 11 节）。手动模式约 5 分钟上限，Space 放行给目标窗口，只全局拦 Esc。
 - 手动模式启动前若状态卡与选区相交且系统不支持 `WDA_EXCLUDEFROMCAPTURE`，直接显示“选区铺满屏幕，无法安全手动补齐”恢复卡，要求重选略小区域或返回改用自动模式；不采样带控制条的帧。
 
 ### 9.2 视觉与布局
@@ -211,4 +211,36 @@ AnnotationEditorForm (full monitor, borderless, topmost, backdrop #1C1E22)
 - `--selftest`：`auto_preview_builder_bounded_and_viewport_tracked`（92×160，ViewportTop=TotalHeight−FrameHeight）、`manual_preview_builder_bounded_and_viewport_tracked`（90×200，ViewportTop=360）通过。
 - `--layout-selftest`：`long_live_preview_placed_outside_and_renders` 通过：预览 `{X=1210,Y=180,Width=360,Height=580}` 位于选区右侧且避开状态卡，DrawToBitmap 成功；本机实测 `ExcludedFromCapture=true`。
 - 实际截图预览窗体已用真实 876×3217 长图在 96 DPI 下渲染检查：全图缩略与蓝色视口框正常。
+
+## 11. 手动反向滚动去重 v1.4
+
+触发：用户实测长图手动模式，向上回滚时仍继续向下追加，要求“先判断是否已经出现过，已经出现的部分不要追加”。
+
+### 11.1 根因事实
+
+- `ManualLongAccumulator.AddFrame` 原逻辑先尝试 `EstimateShift(prev→cur)` 作为向下候选，只要正就优先采用。真实 876×3217 长图切帧复测：向上从 y=1000 回到 y=800 时，向下候选=70（误）、向上候选=200（真）；y=800→600 向下=55（误）、向上=200（真）。因为页面重复文本/留白导致错误方向也满足匹配阈值，所以走了向下追加。实测还用 `AnalyzeShift` 打印置信度：真实位移 `match=1.000, mean≈0`，误匹配约 `match=0.87–0.92, mean=8–14`，所以可以用置信度区分。
+
+### 11.2 规则（已与用户确认）
+
+- 使用**滚轮方向 + 内容匹配**：监听滚轮消息作为方向提示；首次无歧义匹配时自动校准“滚轮 delta 符号 ↔ 视口方向”，兼容自然滚动/反转滚轮。校准后滚轮方向是硬门槛；无滚轮信号的触控板间隙、键盘 PageUp/Down、拖动滚动条等用双向内容匹配兜底。
+- 反向滚动回已捕获区域：**不追加**，只移动 `viewTop`（预览蓝框同步移动）；优先相邻重叠连续性，之后用整张已拼图做全历史定位校验。
+- 往上越过初始选区顶部：只有确实首次出现的新内容才 **prepend** 到顶部。动态变化/动画/懒加载若只发生在已捕获区域：**只读不改写**，不算新内容。
+- 相同版式的新内容：优先相邻连续性和方向证明是新区域；不能只因“像素像旧内容”就拒绝。
+- 无法确认（方向无可靠匹配、双向置信度不足、历史也找不到、重复版式多解）：**不追加、内联提示、继续监听**；恢复可对齐位置后自动收起提示。
+- 歧义期间仍允许“完成并预览”，但只交付最后确认结果，并在编辑器/通知警告有未确认内容被跳过（warning code `LONG_UNCONFIRMED_SKIPPED`）。
+- 仅改手动模式；自动向下滚动保持原逻辑。
+
+### 11.3 实现要点
+
+- `WheelInputWatcher`（`native/WheelInputWatcher.cs`）：手动模式期间 `WH_MOUSE_LL` 只观察、永不吞事件；记录最近滚轮 delta 符号和 tick（约 900ms 新鲜窗口），结束/取消/错误/重新框选时在 `CloseLongPreview`→`CloseWheelWatcher` 中释放。
+- `ManualLongWorker`：首次有滚轮信号且无歧义匹配时校准 `wheelMap = direction * wheelSign`；之后 `directionHint = wheelSign * wheelMap` 传给 `AddFrame(current,hint,out dir)`。歧义时只切换状态卡标题（`ShowManual(progress,true)`：警示黄阶段点、“内容相似，本次未追加”），保持监听，回到确认帧自动恢复普通标题；`acc.LastViewportChanged` 为 true（包括无新增的纯回看）也会刷新预览。
+- `ManualLongAccumulator`：`AnalyzeShift` 提供 match/mean 置信度（`Quality = Match − Mean/100`）；方向门控、置信阈值、相邻连续性范围记账、`TryLocateInHistory` 懒建 `Compose()` 快照并按 `FrameMatcher.FindBestVerticalOffset` 全图采样定位（阈值 match≥0.94/mean≤8）。歧义帧保存 `lastAmbiguousFrame` 并短路重复计算；`previousFrame` 保留上一次确认帧用于恢复。`HasUnconfirmedSkipped` 粘滞至结束；`LastFrameAmbiguous`、`LastViewportChanged` 供 Worker 使用。
+- 只有方向可靠连续地延伸边界才追加；若候选视口已落入 `[minTop,maxBottom]` 只更新 `viewTop` 并返回 `added=0`。越界新增条带仍受 64M 像素/65,000px 安全上限约束。
+- 结束警告：`CaptureSession.WarningCode` 区分 `LONG_LIMIT_REACHED` 与 `LONG_UNCONFIRMED_SKIPPED`；Client `buildSuccessNotice` 对后者追加 `notice.success.unconfirmedSkipped` 文案；编辑器状态栏同样带初始 warning。
+
+### 11.4 自动化证据
+
+- Native `--selftest`：32+ 项通过。新增 `manual_history_locator_recognizes_already_captured_jump`（随机图案整图定位回旧位置 viewTop=-180，total 不变）、`manual_reverse_direction_gate_prevents_false_down_append`（period-200 重复版式：向下两次+100，反向 hint -1 得 dir=-1、added=0、viewTop 退 100），原有向上隔离/向下追加/滚动去重/歧义检测均保留。
+- `--layout-selftest`：新增 `wheel_direction_watcher_installs_and_releases`；`long_controls_states_callbacks_and_escape_paths` 新增 manualAmbiguity 状态检查。
+- 用户真实图 876×3217 的临时切帧探针验证：hint=-1 的 1000→800→600→400→200 全部 `dir=-1 added=0 total=1400`，viewTop 由800→0；hint=-1 200→100→0 才各 prepend 100；无 hint 质量回退 400→600→400→200 方向正确；无重叠跳回400 经历史定位 `dir=0 added=0 viewTop=200 LastViewportChanged=true`，不追加。
 - 真实鼠标/键盘体验与视觉对比度仍需在桌面会话中复核；无 CUA 授权时不得把自动化状态检查等同于完整真机验收。

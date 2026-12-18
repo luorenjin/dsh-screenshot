@@ -451,6 +451,10 @@ window.__ModuleLoader__.load({
             extras.push(t('notice.success.limit'));
             level = 'warning';
           }
+          if (warnings.some(w => w && w.code === 'LONG_UNCONFIRMED_SKIPPED')) {
+            extras.push(t('notice.success.unconfirmedSkipped'));
+            level = 'warning';
+          }
           if (warnings.some(w => w && w.code === 'FOREGROUND_RESTORE_FAILED')) {
             extras.push(t('notice.foregroundRestoreFailed'));
             level = 'warning';
