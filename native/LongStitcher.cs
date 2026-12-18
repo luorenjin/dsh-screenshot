@@ -1,0 +1,215 @@
+using System;
+using System.Collections.Generic;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Drawing.Imaging;
+using System.Runtime.InteropServices;
+
+namespace DshScreenshot
+{
+    public static class FrameMatcher
+    {
+        private static byte[] ReadPixels(Bitmap bitmap, out int stride)
+        {
+            Rectangle rect = new Rectangle(0, 0, bitmap.Width, bitmap.Height);
+            BitmapData data = bitmap.LockBits(rect, ImageLockMode.ReadOnly, PixelFormat.Format32bppArgb);
+            try
+            {
+                stride = data.Stride;
+                byte[] bytes = new byte[data.Stride * bitmap.Height];
+                Marshal.Copy(data.Scan0, bytes, 0, bytes.Length);
+                return bytes;
+            }
+            finally { bitmap.UnlockBits(data); }
+        }
+
+        public static int EstimateShift(Bitmap previous, Bitmap current)
+        {
+            int stride;
+            byte[] prev = ReadPixels(previous, out stride);
+            int currentStride;
+            byte[] cur = ReadPixels(current, out currentStride);
+            return EstimateShift(prev, stride, cur, currentStride, previous.Width, previous.Height);
+        }
+
+        /**
+         * Estimate how many pixels current has scrolled upward relative to previous.
+         * Returns 0 when frames are unchanged/ambiguous or no reliable overlap exists.
+         */
+        public static int EstimateShift(byte[] prev, int prevStride, byte[] cur, int curStride, int width, int height)
+        {
+            if (width <= 0 || height <= 0 || prev == null || cur == null) return 0;
+            int xStep = Math.Max(1, width / 56);
+            int compareW = Math.Max(1, (width - xStep) / xStep);
+            // First detect an unchanged frame (ignore the mouse caret and single-pixel noise).
+            int identicalSamples = 0, identicalTotal = 0;
+            for (int y = 0; y < height; y += Math.Max(1, height / 48))
+            {
+                for (int x = 0; x < width; x += xStep)
+                {
+                    int pi = y * prevStride + x * 4;
+                    int ci = y * curStride + x * 4;
+                    int diff = Math.Abs(prev[pi] - cur[ci]) + Math.Abs(prev[pi + 1] - cur[ci + 1]) + Math.Abs(prev[pi + 2] - cur[ci + 2]);
+                    identicalTotal++;
+                    if (diff <= 9) identicalSamples++;
+                }
+            }
+            if (identicalTotal > 0 && identicalSamples >= identicalTotal * 0.985) return 0;
+
+            int minOverlap = Math.Max(12, height / 5);
+            int maxShift = Math.Max(1, height - minOverlap);
+            if (maxShift > (int)(height * 0.72)) maxShift = Math.Max(1, (int)(height * 0.72));
+            int bestShift = 0;
+            double bestMatch = 0.0;
+            double bestMean = double.MaxValue;
+            for (int shift = 4; shift <= maxShift; shift++)
+            {
+                int overlapRows = height - shift;
+                int headerSkip = Math.Min(Math.Max(4, height / 18), Math.Max(0, overlapRows / 3));
+                int sampleRows = overlapRows - headerSkip;
+                if (sampleRows < 6) continue;
+                int yStep = Math.Max(1, sampleRows / 48);
+                int matched = 0, total = 0;
+                double sum = 0;
+                double lumSum = 0;
+                double lumSq = 0;
+                for (int y = headerSkip; y < overlapRows; y += yStep)
+                {
+                    int prevRow = (y + shift) * prevStride;
+                    int curRow = y * curStride;
+                    for (int x = 0; x < width; x += xStep)
+                    {
+                        int pi = prevRow + x * 4;
+                        int ci = curRow + x * 4;
+                        int d = Math.Abs(prev[pi] - cur[ci]) + Math.Abs(prev[pi + 1] - cur[ci + 1]) + Math.Abs(prev[pi + 2] - cur[ci + 2]);
+                        double avg = d / 3.0;
+                        sum += avg;
+                        double lum = (cur[ci] + cur[ci + 1] + cur[ci + 2]) / 3.0;
+                        lumSum += lum;
+                        lumSq += lum * lum;
+                        total++;
+                        if (d <= 30) matched++;
+                    }
+                }
+                if (total < 16) continue;
+                double mean = sum / total;
+                double lumMean = lumSum / total;
+                double variance = lumSq / total - lumMean * lumMean;
+                double match = (double)matched / (double)total;
+                // Uniform regions have no trustworthy correlation evidence.
+                if (variance < 6.0) continue;
+                if (match >= 0.62 && mean <= 20.0)
+                {
+                    bool better = match > bestMatch + 0.015 || (Math.Abs(match - bestMatch) <= 0.015 && mean < bestMean);
+                    if (better)
+                    {
+                        bestMatch = match;
+                        bestMean = mean;
+                        bestShift = shift;
+                    }
+                }
+            }
+            return bestShift;
+        }
+    }
+
+    public sealed class LongCaptureAccumulator : IDisposable
+    {
+        private readonly int width;
+        private readonly int height;
+        private readonly int maxHeight;
+        private readonly List<Bitmap> strips = new List<Bitmap>();
+        private Bitmap initialFrame;
+        private Bitmap previousFrame;
+        public int TotalHeight;
+        public bool LimitReached;
+        public int LastShift;
+        public int FramesAdded;
+
+        public LongCaptureAccumulator(Bitmap initialFrame, ImageLimits limits)
+        {
+            width = initialFrame.Width;
+            height = initialFrame.Height;
+            long pixelCap = 64000000L;
+            int capByPixels = (int)Math.Min(65000L, pixelCap / Math.Max(1, width));
+            maxHeight = Math.Max(height, capByPixels);
+            this.initialFrame = new Bitmap(initialFrame.Width, initialFrame.Height, PixelFormat.Format32bppArgb);
+            using (Graphics g = Graphics.FromImage(this.initialFrame))
+            {
+                g.CompositingMode = CompositingMode.SourceCopy;
+                g.DrawImage(initialFrame, new Rectangle(0, 0, width, height), new Rectangle(0, 0, width, height), GraphicsUnit.Pixel);
+            }
+            previousFrame = new Bitmap(this.initialFrame.Width, this.initialFrame.Height, PixelFormat.Format32bppArgb);
+            using (Graphics g = Graphics.FromImage(previousFrame))
+            {
+                g.CompositingMode = CompositingMode.SourceCopy;
+                g.DrawImage(this.initialFrame, new Rectangle(0, 0, width, height), new Rectangle(0, 0, width, height), GraphicsUnit.Pixel);
+            }
+            TotalHeight = height;
+        }
+
+        public int MaxHeight { get { return maxHeight; } }
+
+        public int AddFrame(Bitmap current)
+        {
+            LastShift = 0;
+            if (current.Width != width || current.Height != height) return 0;
+            int shift = FrameMatcher.EstimateShift(previousFrame, current);
+            if (shift <= 0) return 0;
+            if ((long)TotalHeight + shift > maxHeight)
+            {
+                LimitReached = true;
+                return 0;
+            }
+            Bitmap strip = new Bitmap(width, shift, PixelFormat.Format32bppArgb);
+            using (Graphics g = Graphics.FromImage(strip))
+            {
+                g.CompositingMode = CompositingMode.SourceCopy;
+                g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.NearestNeighbor;
+                g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.Half;
+                g.DrawImage(current, new Rectangle(0, 0, width, shift), new Rectangle(0, height - shift, width, shift), GraphicsUnit.Pixel);
+            }
+            strips.Add(strip);
+            TotalHeight += shift;
+            LastShift = shift;
+            FramesAdded++;
+            previousFrame.Dispose();
+            previousFrame = new Bitmap(current.Width, current.Height, PixelFormat.Format32bppArgb);
+            using (Graphics g = Graphics.FromImage(previousFrame))
+            {
+                g.CompositingMode = CompositingMode.SourceCopy;
+                g.DrawImage(current, new Rectangle(0, 0, width, height), new Rectangle(0, 0, width, height), GraphicsUnit.Pixel);
+            }
+            if (TotalHeight + Math.Min(64, height / 8) >= maxHeight) LimitReached = true;
+            return shift;
+        }
+
+        public Bitmap Compose()
+        {
+            Bitmap result = new Bitmap(width, TotalHeight, PixelFormat.Format32bppArgb);
+            using (Graphics g = Graphics.FromImage(result))
+            {
+                g.CompositingMode = CompositingMode.SourceCopy;
+                g.InterpolationMode = System.Drawing.Drawing2D.InterpolationMode.NearestNeighbor;
+                g.PixelOffsetMode = System.Drawing.Drawing2D.PixelOffsetMode.Half;
+                g.DrawImage(initialFrame, new Rectangle(0, 0, width, height), new Rectangle(0, 0, width, height), GraphicsUnit.Pixel);
+                // The first frame occupies 0..height-1. strips are appended below it.
+                int y = height;
+                for (int i = 0; i < strips.Count; i++)
+                {
+                    g.DrawImage(strips[i], new Rectangle(0, y, width, strips[i].Height), new Rectangle(0, 0, width, strips[i].Height), GraphicsUnit.Pixel);
+                    y += strips[i].Height;
+                }
+            }
+            return result;
+        }
+
+        public void Dispose()
+        {
+            if (initialFrame != null) { initialFrame.Dispose(); initialFrame = null; }
+            if (previousFrame != null) { previousFrame.Dispose(); previousFrame = null; }
+            for (int i = 0; i < strips.Count; i++) strips[i].Dispose();
+            strips.Clear();
+        }
+    }
+}

@@ -1,0 +1,54 @@
+{
+  "name": "@local/dsh-screenshot",
+  "version": "0.1.0",
+  "private": true,
+  "description": "User-triggered desktop screenshot capture, annotation, and composer attachment for DeepSeek Harness.",
+  "type": "module",
+  "main": "./index.js",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg"
+  },
+  "files": [
+    "index.js",
+    "client.js",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "src",
+    "bin/win-x64/dsh-screenshot-helper.exe",
+    "native",
+    "scripts",
+    "test",
+    "README.md",
+    "SPEC.md",
+    "VERIFICATION.md",
+    "designs"
+  ],
+  "engines": {
+    "dsh": "^0.3.0-rc.3"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    },
+    "client": {
+      "platform": "web",
+      "immediately": true,
+      "inject": [
+        "@deepseek-ai/dsh-client-ui-conversation",
+        "@deepseek-ai/dsh-client-connection",
+        "@deepseek-ai/dsh-client-locale"
+      ]
+    }
+  },
+  "scripts": {
+    "build:client": "node scripts/build-client.mjs",
+    "build:native": "node scripts/build-native.mjs",
+    "build": "npm run build:client && npm run build:native",
+    "test": "node --test test/js/*.test.mjs",
+    "test:native": "node test/native/run-native-selftest.mjs"
+  }
+}
