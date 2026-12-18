@@ -1,6 +1,6 @@
 # dsh-screenshot verification record
 
-Date: 2026-12-17 (Asia/Shanghai); renamed to `@luorenjin/dsh-screenshot@0.1.0` and re-verified 2026-12-18 (Asia/Shanghai)  
+Date: 2026-12-17 (Asia/Shanghai); renamed and re-verified 2026-12-18; long-capture UX v1.1 implemented and automated checks passed 2026-12-18 (Asia/Shanghai)  
 Runtime: DeepSeek Harness Desktop `0.3.0-rc.3`, Windows x64, profile `desktop`  
 Bundle: `@luorenjin/dsh-screenshot@0.1.0`
 
@@ -16,7 +16,7 @@ Bundle: `@luorenjin/dsh-screenshot@0.1.0`
 | `node test/native/helper-protocol.mjs` | passed | real compiled helper: ready, invalid hotkey rejected, hotkey switch, invalid network folder rejected, shutdown exits, re-registering same combination after shutdown proves release |
 | Native helper window audit (`node test/native/helper-window-audit.mjs`) | passed | ready helper process has `MainWindowHandle=0` and empty title; no accidental blank message-pump window |
 
-Build: `npm run build` succeeds. Native compiler: .NET Framework 4.x `csc.exe` (C# 5), one unsigned WinForms/GDI+ exe (about 105 KiB).
+Build: `npm run build` succeeds. Native compiler: .NET Framework 4.x `csc.exe` (C# 5), one unsigned WinForms/GDI+ exe (about 143 KiB after the long-capture UX redesign).
 
 ## Live runtime evidence
 
@@ -48,9 +48,9 @@ Build: `npm run build` succeeds. Native compiler: .NET Framework 4.x `csc.exe` (
 | AC-10 | Unverified | Client checks phase/subagent/removed/upload access/modal/attachment count and shows stable-code error + clipboard hint; no live locked-composer test. |
 | AC-11 | Partial | Real `RegisterHotKey` registration (`Alt+A`) confirmed by helper ready state; background hotkey capture, DSH restore and composer attachment not live tested. |
 | AC-12 | Partial | Real JVM/Win32 helper protocol confirms switching keys and releasing old key on shutdown; Host unit tests confirm candidate is tried before persistence and conflict keeps old key; recorder UI not live tested. |
-| AC-13 | Partial | Frame matcher/stitcher passes synthetic constant/nonconstant shifts, fixed header, tail/no-scroll and continuous composition; reset/comms/safety-limit logic implemented. Real DSH/Chromium/Word/Explorer scrolling not run. |
-| AC-14 | Partial | No-scroll/tail detection and cancel flags/cleanup implemented and core no-scroll case tested; live cancel/error dialogs not exercised. |
-| AC-15 | Partial | Long editor uses scroll/zoom/clip view, full annotation flatten/safe-single path implemented; selftest covers annotation flatten and long matcher. Real long capture not run. |
+| AC-13 | Partial | v1.1 adds native layout/self-test coverage for the explicit ready state, scrolling/paused/generating/error/cancel-confirm cards, Space/Esc keyboard paths, global hook installation, card callbacks, placement outside the selection and full-screen fallback. The existing frame matcher/stitcher passes synthetic constant/nonconstant shifts, fixed header, tail/no-scroll and continuous composition. Real DSH/Chromium/Word/Explorer scrolling was still not exercised because desktop-control approval timed out. |
+| AC-14 | Partial | Inline `LONG_NO_SCROLL`/build-failure recovery state and callback paths pass the layout self-test; stable-three-frame detection with progressive grace and the worker pause during cancel confirmation are implemented and code-reviewed. Live cancel/error interaction was not exercised. |
+| AC-15 | Partial | v1.1 layout test confirms the long-image thumbnail navigator appears above the dock, a warning/oversized notice is shown in the status area with folder tooltip, and scrolling to the end leaves imageBottom (640) above dockTop (650). Annotation flatten/safe-single paths pass native selftests. Real long capture was not run. |
 | AC-16 | Partial | Full original unique save, overlap tile plan, per-tile byte/pixel/edge budgets and hashes verified in native selftest/JS planner; actual composer multi-image delivery not run. |
 | AC-17 | Partial | TOO_MANY_TILES, UNSPLITABLE_WIDTH, save/encode failure paths implemented; selftest verifies rejection codes; savedPath/clipboard/no partial tile logic in Host/client. Live end-to-end not run. |
 | AC-18 | Partial | Tool.listTools has no screenshot tool; source/tests forbid `ctx.tools`, `systemPrompt`, `commands`, network APIs, localStorage; RPC channel auth owned by DSH Connection plus owner-peer check; source only registers the three public slots. Anonymous network call and arbitrary artifact path tests against the live server not run (artifact path/hash unit tests pass). |
@@ -62,7 +62,7 @@ Build: `npm run build` succeeds. Native compiler: .NET Framework 4.x `csc.exe` (
 1. **Helper launch copy:** The Host copies the compiled `bin/win-x64/dsh-screenshot-helper.exe` to `%TEMP%\dsh-screenshot\<hostPid>\dsh-screenshot-helper.exe` and launches that copy. In this environment, executables under the workspace-linked directory were denied write access to `%TEMP%` by the OS/tool policy; the temp copy resolves this while keeping the same binary, avoiding arbitrary paths, and being removed with the Host temp directory. Package source/binary remains in `bin/win-x64`.
 2. **Additive state/protocol fields:** `state` also returns `active` during a capture; pending results include deliverability/dimensions/sliceCount/failure/warning fields so Client feedback is accurate. `start` returns `captureId` additively. `artifact` with omitted index returns the complete continuous PNG even for an oversized sliced result; slice reads use 0-based index.
 3. **Helper protocol additions:** `configured` and `directoryChosen` responses carry `requestId`; `configure` also carries `lastMode` and effective `imageLimits`. Helper starts with `--last-mode`.
-4. **Long countdown placement:** After selection, the 2-second countdown/hint is displayed in the topmost capture control bar (with the target app visible) instead of painting countdown text on the frozen selection overlay; the bar is positioned outside the selection when possible and hidden briefly before each frame if it overlaps.
+4. **Long-capture presentation (v1.1 supersedes the earlier countdown):** The forced 2-second countdown was removed. After selection the topmost rounded status card shows a **Ready to scroll** state and waits for Enter/click on Start. Placement tries outside the selection on four sides; a full-screen selection pins the card to the screen edge and excludes it from capture with `WDA_EXCLUDEFROMCAPTURE` where available, with the earlier hide/show only as a legacy fallback. See the fourth-round section for the complete state machine and evidence.
 5. **Hero/blank session:** DSH `0.3.0-rc.3` renders `conversation.composer.dock` only for the non-hero composer variant. The plugin does not inject DOM; the dock entry therefore appears once the session composer is non-hero. The hotkey fallback can still locate the current main conversation via its public DOM data attributes and uses the document-level paste route.
 6. **Native localization:** DSH-side UI uses `ctx.locale` dictionaries (`zh`, `en`); native WinForms text selects Chinese vs English from system UI culture, because the native process is long-lived and outside the React locale renderer.
 7. **Save failure temporary copy:** On `SAVE_FAILED`, the temporary PNG stays in the capture temp directory until the client acknowledges/dismisses the failure notification, then Host cleanup removes it; the notification includes the temporary path while available.
@@ -84,7 +84,7 @@ An independent UX review subagent reviewed the source, live slot registration, a
 1. **Ghost drag after a simple click on text/number (major):** fixed in `native/AnnotationEditor.cs`. Selection now starts on mouse-down without hiding the cached item; the preview and cache-skip are created only after left-button drag threshold; mouse-up always clears the dragging state, and Commit/Undo/Redo clear preview state. This prevents later pointer movement from moving or deleting an unintended annotation.
 2. **Native toolbar fixed width/no DPI scale (major):** the editor toolbar rows now wrap (`WrapContents=true`), row width is derived from the window, toolbar height is computed from preferred row heights, control sizes/fonts scale from the window DPI, and the status label wraps. The long-capture bar also scales its controls. Visual verification at 1024 px / 150–200% scaling remains unverified (added to the list above).
 3. **Contradictory clipboard-failure success copy (major):** added separate `notice.success.singleAttached` / `notice.success.slicesAttached` dictionaries so the message no longer claims the clipboard succeeded when it failed; the clipboard-failure warning is appended once.
-4. **Long capture Finish during countdown:** Finish is disabled until the countdown completes; pause now also pauses the countdown; the capture label describes the maximum as a safety limit rather than a target.
+4. **Long capture Finish during countdown (superseded by v1.1):** The countdown-era fix is no longer on the active path; v1.1 removed the forced countdown and replaced the bar with explicit Ready/Scrolling/Paused/Generating/Error states. “Stop and preview” is disabled until at least one new section has been captured.
 5. **English error punctuation and foreground warning:** added locale templates `error.format`/`error.formatDetail` and `notice.foregroundRestoreFailed` so English uses ASCII punctuation and the DSH-restore warning is localized in both languages.
 6. **Duplicate live-region announcements:** removed the outer `aria-live`/`aria-atomic` wrapper; each notice now uses a single `role="alert"` (errors) or `role="status"` (other levels).
 
@@ -127,3 +127,37 @@ Real-user feedback showed a red top-right notice with raw internal text (`(NO_AT
 Verification after this round: client bundle rebuilt (`client.js` 75933 bytes), `node --test test/js/*.test.mjs` 24/24 passed, syntax OK, locale parity/required-key tests passed. Plugin row toggled off/on; helper remains running and window audit holds.
 
 Important delivery note: packaged DSH Desktop does not guarantee hot reload of an already-open page after a local client bundle changes. Refresh the DSH window/page once (or reopen DSH) to load the new `client.js`; the old in-memory page would keep the old lookup and notice rendering.
+
+## Fourth round: long-capture UI/UX redesign v1.1
+
+The user asked for a product-level review of scrolling-capture UI/UE. A real desktop interaction was attempted with a controlled synthetic long page: the helper process reached `ready hotkey={"registered":true}` and `captureStarted` for `mode:"long"`, but CUA access requests for the DSH window and the helper window both timed out without approval, so no pointer drag/click or rendered-window visual inspection could be completed. The temporary test page and probe files were removed. The plan was therefore based on source/state-machine walkthrough plus runtime evidence, and the user approved the recommended **explicit start + controlled scrolling card**, P0 then P1.
+
+Implemented (design contract in [designs/dsh-screenshot/DESIGN.md](designs/dsh-screenshot/DESIGN.md) section 9):
+
+- **P0 state machine:** `HandleSelectionConfirmed` no longer starts a 2-second countdown worker. It shows `LongControlsForm` in `Preparing`; `StartLongScrolling` starts the worker only on Start/Enter/Space. The card has explicit `Preparing`, `Scrolling`, `Paused`, `Generating`, `Error`, `ConfirmCancel` phases with distinct title/meta/action hierarchy. Pausing during scrolling holds the worker; cancelling after at least one captured section pauses the worker and shows “Discard this scrolling capture?” with safe “Keep capturing” primary and red “Discard” danger; preparation/error cancel immediately. “Select again” reuses the same capture id and reopens the selection overlay. `Stop and preview` shows “Building long screenshot…”, and at least ~450ms of generating state is kept before opening the editor.
+- **P0 status card:** new rounded 720×102px (DPI-scaled) surface at WDA-excluded/capture-safe placement, actions 36px high, 14px bold title, dot status colors, progress in screens + approximate pixels, button widths measured from localized text. Position tries below/above/right/left outside the selection before an edge-pinned fallback. Space/Esc are captured globally with `WH_KEYBOARD_LL` during the card lifetime (unhooked in Dispose); Enter/Space/click paths and destructive confirm are covered by selftest.
+- **P0 auto-finish and recovery:** no-new-content limit changed from 2 to 3 stable probes with progressive 340/460/580ms grace delays. Auto bottom/limit/user finish display explanatory generating captions. No-scroll and stitch failures now stay in the card as an inline recovery state with “Select again”/Cancel, no blocking MessageBox and no raw code shown.
+- **P1 long editor:** `LongNavigator` thumbnail overview rail with draggable viewport window, mouse wheel, arrow/PageUp/PageDown/Home/End, Tab focus and primary focus outline; bottom dock reserve makes the final pixels scroll above the dock; status shows `Long W×H · zoom%` or a persistent amber warning/oversized notice with full folder tooltip; Ctrl+wheel zoom anchors at the pointer; Home/End jump to image start/end when the canvas is focused. Pre-editor oversized estimate warns “original saved + about N tiles” before Confirm, while actual slicing still uses encoded bytes.
+- **Copy:** zh/en dictionaries updated for plain-language no-scroll, limit, and stitch-failure wording; native warning wording matches the client notice. Package/source strings remain `@luorenjin/dsh-screenshot@0.1.0` (MIT).
+
+### v1.1 automated evidence
+
+- Native build: `npm run build:native` succeeded without warnings, `bin/win-x64/dsh-screenshot-helper.exe` = 146,432 bytes.
+- `npm run build:client` succeeded; `client.js` = 75,943 bytes.
+- JS `npm test`: 24/24 passed.
+- Native `--selftest`: 25/25 passed.
+- `test/native/helper-protocol.mjs`: ready/configure invalid hotkey/hotkey switch/directory rejection/shutdown/release passed.
+- `test/native/helper-window-audit.mjs`: `HANDLE=0`, `TITLE=` passed.
+- `--layout-selftest`: 10/10 passed, including the new v1.1 checks:
+  - `long_navigator_visible_above_dock`: navigator={X=1093,Y=18,Width=78,Height=620}, dock={X=52,Y=650,Width=1080,Height=126}
+  - `long_oversized_notice_visible_with_folder_tooltip`: passed (status text + folder tooltip string)
+  - `long_dock_does_not_cover_image_end`: imageBottom=640, dockTop=650
+  - `long_oversize_tiling_estimate`: 1080×9000 estimates 3 tiles, 10000 px wide is unsplittable
+  - `long_controls_states_callbacks_and_escape_paths`: prepared/start/scrolling/finish/paused/resume/space/escape/error/reselect/confirm/discard/keep/generating all True; includes `SetWindowsHookEx` installed check
+  - `long_controls_fallback_pins_inside_full_screen_selection`: passed
+- `--focus-selftest`: 2/2 passed.
+- Live profile: plugin disabled then re-enabled through `plugin_manager`; `include:dsh-screenshot` reported `moduleName=@luorenjin/dsh-screenshot`, `enabled:true`, `fiberPhase:"active"`, no warnings. The newly spawned helper (PID 21536, parent 16940) runs from `%TEMP%\dsh-screenshot\16940\dsh-screenshot-helper.exe`, is responding, `MainWindowHandle=0`, title empty, and its SHA-256 equals the workspace build (`4EC799D71269ABEDDB3F2949ABAB17EA9208C23FBE63915AE196AAC61B3AE605`, 146,432 bytes). Client slots `plugins.bundle.config` key `@luorenjin/dsh-screenshot` and `conversation.composer.dock` entry `dsh-screenshot-entry` remained active.
+
+### v1.1 not yet visually verified
+
+- Rendered actual mouse-drag selection → Ready card → Start → scroll → Pause/Resume → Stop/auto-bottom → Editor on a real scrolling window; visual contrast/typography/rounded corners at 100–200% DPI; global keyboard hook while the target app is foreground; `WDA_EXCLUDEFROMCAPTURE` behavior on the current Windows build when the card overlaps a full-screen selection; real thumbnail drag and Home/End; real oversized warning text truncation with long paths. Desktop-control approval remains the blocker.

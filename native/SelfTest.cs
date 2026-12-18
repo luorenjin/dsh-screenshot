@@ -488,6 +488,95 @@ namespace DshScreenshot
                     form.Close();
                     Application.DoEvents();
                 }
+                // Long-image editor: the overview rail is visible above the dock and scrolling to
+                // the end leaves the final pixels above the floating command dock.
+                using (Bitmap tall = MakePattern(300, 2400, 35))
+                using (AnnotationEditorForm form = new AnnotationEditorForm(tall, false, CaptureModes.Long, null, null, null, "超长图预告：确认后保存原图并分片", "保存目录：C:\\Pictures\\DSH Screenshots"))
+                {
+                    form.Opacity = 0.01;
+                    form.Bounds = new Rectangle(0, 0, 1200, 800);
+                    form.Show();
+                    Application.DoEvents();
+                    form.LayoutDockForTest();
+                    form.LayoutDockForTest();
+                    Application.DoEvents();
+                    Rectangle dock = form.DockBoundsForTest;
+                    Rectangle nav = form.NavigatorBoundsForTest;
+                    bool navOk = form.NavigatorVisibleForTest && nav.Width >= 40 && nav.Height >= 100
+                        && nav.Left >= 0 && nav.Right <= form.ClientSize.Width && nav.Top >= 0 && nav.Bottom <= dock.Top;
+                    AddCheck(report, "long_navigator_visible_above_dock", navOk, "navigator=" + nav + " dock=" + dock);
+                    bool noticeOk = form.StatusTextForTest == "超长图预告：确认后保存原图并分片" && form.StatusTooltipForTest.Contains("C:\\Pictures\\DSH Screenshots");
+                    AddCheck(report, "long_oversized_notice_visible_with_folder_tooltip", noticeOk, "status=" + form.StatusTextForTest);
+                    form.ScrollCanvasToEndForTest();
+                    form.LayoutDockForTest();
+                    Application.DoEvents();
+                    RectangleF imageEnd = form.ImageBoundsForTest;
+                    bool clearsDock = imageEnd.Bottom <= dock.Top + 1f && imageEnd.Bottom >= dock.Top - (int)(24 * form.UiScaleForTest);
+                    AddCheck(report, "long_dock_does_not_cover_image_end", clearsDock, "imageBottom=" + imageEnd.Bottom + " dockTop=" + dock.Top);
+                    form.ScrollCanvasToStartForTest();
+                    Application.DoEvents();
+                    form.Close();
+                    Application.DoEvents();
+                }
+                {
+                    bool splittable, narrowSplittable;
+                    int tiles = HelperApp.EstimateLongTileCount(1080, 9000, new ImageLimits(), out splittable);
+                    HelperApp.EstimateLongTileCount(10000, 9000, new ImageLimits(), out narrowSplittable);
+                    AddCheck(report, "long_oversize_tiling_estimate", splittable && !narrowSplittable && tiles == 3, "tiles=" + tiles + " splittable=" + splittable + " narrowSplittable=" + narrowSplittable);
+                }
+                // Scrolling-control card: explicit preparation state, keyboard shortcuts, recovery
+                // callbacks, cancel confirmation, and a placement outside the selected region.
+                {
+                    int startCount = 0, toggleCount = 0, finishCount = 0, reselectCount = 0, cancelRequestedCount = 0, cancelAbortedCount = 0, cancelConfirmedCount = 0;
+                    using (LongControlsForm bar = new LongControlsForm(
+                        delegate { startCount++; }, delegate { toggleCount++; }, delegate { finishCount++; }, delegate { reselectCount++; },
+                        delegate { cancelRequestedCount++; }, delegate { cancelAbortedCount++; }, delegate { cancelConfirmedCount++; }))
+                    {
+                        bar.Opacity = 0.01;
+                        Rectangle selection = new Rectangle(260, 140, 780, 480);
+                        Rectangle monitor = new Rectangle(0, 0, 1920, 1080);
+                        bar.PositionNear(selection, monitor);
+                        bar.ShowPreparing(selection.Width, selection.Height);
+                        bar.Show();
+                        Application.DoEvents();
+                        bool prepared = bar.PhaseForTest == LongControlsPhase.Preparing && bar.PrimaryVisibleForTest
+                            && bar.PrimaryHeightForTest >= (int)(36 * bar.UiScaleForTest) && bar.SecondaryEnabledForTest && bar.PlacedOutsideSelectionForTest
+                            && !bar.Bounds.IntersectsWith(selection) && monitor.Contains(bar.Bounds) && bar.KeyboardHookInstalledForTest;
+                        bar.ClickPrimaryForTest();
+                        bool startOk = startCount == 1;
+                        bar.ShowScrolling("已捕获 2 屏 · 约 1,000 px", true);
+                        bool scrollingOk = bar.PhaseForTest == LongControlsPhase.Scrolling && bar.SecondaryEnabledForTest && bar.MetaForTest.Contains("1,000");
+                        bar.ClickSecondaryForTest();
+                        bool finishOk = finishCount == 1;
+                        bar.ShowPaused("已捕获 2 屏 · 约 1,000 px", true);
+                        bool pausedOk = bar.PhaseForTest == LongControlsPhase.Paused && bar.TitleForTest.Contains("暂停");
+                        bar.ClickPrimaryForTest();
+                        bool resumeOk = toggleCount == 1;
+                        bar.ShowScrolling("已捕获 2 屏 · 约 1,000 px", true);
+                        bar.HandleKeyForTest(Keys.Space);
+                        bool spaceOk = toggleCount == 2;
+                        bar.HandleKeyForTest(Keys.Escape);
+                        bool escapeOk = cancelRequestedCount == 1;
+                        bar.ShowError("未检测到页面滚动", "可能已到底部，或中心点不在可滚动区域。");
+                        bool errorOk = bar.PhaseForTest == LongControlsPhase.Error && bar.TertiaryVisibleForTest && !bar.SecondaryVisibleForTest;
+                        bar.ClickPrimaryForTest();
+                        bool reselectOk = reselectCount == 1;
+                        bar.ShowCancelConfirm(3);
+                        bool confirmOk = bar.PhaseForTest == LongControlsPhase.ConfirmCancel && bar.TertiaryTextForTest.Length > 0;
+                        bar.ClickTertiaryForTest();
+                        bool discardOk = cancelConfirmedCount == 1;
+                        bar.ShowCancelConfirm(3);
+                        bar.ClickPrimaryForTest();
+                        bool keepOk = cancelAbortedCount == 1;
+                        bar.ShowGenerating(LongEndReason.AutoBottom, 5, 4500);
+                        bool generatingOk = bar.PhaseForTest == LongControlsPhase.Generating && !bar.PrimaryVisibleForTest && bar.TitleForTest.Contains("底部") && bar.MetaForTest.Contains("4,500");
+                        bar.PositionNear(monitor, monitor);
+                        bool fallbackOk = !bar.PlacedOutsideSelectionForTest && monitor.Contains(bar.Bounds);
+                        AddCheck(report, "long_controls_states_callbacks_and_escape_paths", prepared && startOk && scrollingOk && finishOk && pausedOk && resumeOk && spaceOk && escapeOk && errorOk && reselectOk && confirmOk && discardOk && keepOk && generatingOk,
+                            "prepared=" + prepared + " start=" + startOk + " scrolling=" + scrollingOk + " finish=" + finishOk + " paused=" + pausedOk + " resume=" + resumeOk + " space=" + spaceOk + " escape=" + escapeOk + " error=" + errorOk + " reselect=" + reselectOk + " confirm=" + confirmOk + " discard=" + discardOk + " keep=" + keepOk + " generating=" + generatingOk);
+                        AddCheck(report, "long_controls_fallback_pins_inside_full_screen_selection", fallbackOk, "bounds=" + bar.Bounds + " monitor=" + monitor);
+                    }
+                }
                 // Confirm must invoke the pre-close callback while the editor is still visible
                 // so DSH can be restored while the helper still owns foreground activation.
                 using (Bitmap small = MakePattern(320, 220, 34))

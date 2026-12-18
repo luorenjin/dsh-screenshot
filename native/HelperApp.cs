@@ -39,6 +39,14 @@ namespace DshScreenshot
         public AnnotationEditorForm Editor;
         public LongControlsForm Bar;
         public Thread Worker;
+        public Bitmap LongInitial;
+        public Rectangle LongRegion;
+        public bool LongStarted;
+        public bool LongWorkerDone;
+        public bool CancelConfirmPending;
+        public bool PausedBeforeConfirm;
+        public int LongFramesCaptured;
+        public int LongCapturedHeight;
         public volatile bool PauseRequested;
         public volatile bool FinishRequested;
         public volatile bool CancelRequested;
@@ -523,19 +531,15 @@ namespace DshScreenshot
                 Bitmap initial = frozen.Clone(screenRect, PixelFormat.Format32bppArgb);
                 frozen.Dispose();
                 s.State = "long";
-                LongControlsForm bar = new LongControlsForm(
-                    delegate { TogglePause(s); },
-                    delegate { s.FinishRequested = true; s.ResumeEvent.Set(); },
-                    delegate { RequestCancelLong(s); });
-                s.Bar = bar;
-                bar.PositionNear(screenRect, s.MonitorBounds);
-                bar.Show();
-                if (NativeMethods.IsWindow(s.TargetWindow)) NativeMethods.SetForegroundWindow(s.TargetWindow);
-                bar.UpdateCountdown(T("2 秒后开始自动向下滚动…", "Auto-scroll starts in 2 seconds…"));
-                Thread worker = new Thread(delegate() { LongWorker(s, initial, screenRect); });
-                worker.IsBackground = true;
-                s.Worker = worker;
-                worker.Start();
+                s.LongInitial = initial;
+                s.LongRegion = screenRect;
+                s.LongStarted = false;
+                s.LongWorkerDone = false;
+                s.CancelConfirmPending = false;
+                s.PausedBeforeConfirm = false;
+                s.LongFramesCaptured = 1;
+                s.LongCapturedHeight = screenRect.Height;
+                ShowLongPreparing(s);
                 return;
             }
             Bitmap selected;
@@ -554,24 +558,164 @@ namespace DshScreenshot
             OpenEditor(s, selected, mode == CaptureModes.Circle, null);
         }
 
-        private void TogglePause(CaptureSession s)
+        private string CapturedProgress(int screens, int height)
+        {
+            return T("已捕获 " + screens + " 屏 · 约 " + height.ToString("N0") + " px",
+                "Captured " + screens + (screens == 1 ? " screen" : " screens") + " · about " + height.ToString("N0") + " px");
+        }
+
+        private void CloseLongBar(CaptureSession s)
+        {
+            LongControlsForm bar = s.Bar;
+            s.Bar = null;
+            if (bar == null) return;
+            try { bar.CloseSilently(); bar.Dispose(); } catch { }
+        }
+
+        private void ShowLongPreparing(CaptureSession s)
         {
             if (session != s || s.State != "long") return;
+            LongControlsForm bar = new LongControlsForm(
+                delegate { StartLongScrolling(s); },
+                delegate { TogglePause(s); },
+                delegate { RequestLongFinish(s); },
+                delegate { ReselectLong(s); },
+                delegate { RequestCancelLong(s); },
+                delegate { AbortCancelLong(s); },
+                delegate { ConfirmCancelLong(s); });
+            s.Bar = bar;
+            bar.PositionNear(s.LongRegion, s.MonitorBounds);
+            bar.ShowPreparing(s.LongRegion.Width, s.LongRegion.Height);
+            bar.Show();
+        }
+
+        private void StartLongScrolling(CaptureSession s)
+        {
+            if (session != s || s.State != "long" || s.LongStarted || s.LongInitial == null || s.CancelRequested) return;
+            s.LongStarted = true;
+            s.LongWorkerDone = false;
+            s.CancelConfirmPending = false;
+            s.PauseRequested = false;
+            s.FinishRequested = false;
+            s.ResumeEvent.Set();
+            if (s.Bar != null && !s.Bar.IsDisposed) s.Bar.ShowScrolling(CapturedProgress(1, s.LongRegion.Height), false);
+            Bitmap initial = s.LongInitial;
+            s.LongInitial = null;
+            Rectangle region = s.LongRegion;
+            Thread worker = new Thread(delegate() { LongWorker(s, initial, region); });
+            worker.IsBackground = true;
+            s.Worker = worker;
+            worker.Start();
+        }
+
+        private void TogglePause(CaptureSession s)
+        {
+            if (session != s || s.State != "long" || !s.LongStarted || s.LongWorkerDone || s.CancelConfirmPending) return;
             s.PauseRequested = !s.PauseRequested;
             if (s.PauseRequested) s.ResumeEvent.Reset(); else s.ResumeEvent.Set();
             if (s.Bar != null && !s.Bar.IsDisposed)
             {
-                s.Bar.SetPaused(s.PauseRequested);
-                s.Bar.UpdateCountdown(s.PauseRequested ? T("已暂停", "Paused") : T("继续滚动并拼接…", "Resuming scroll and stitching…"));
+                string progress = CapturedProgress(s.LongFramesCaptured, s.LongCapturedHeight);
+                bool canFinish = s.LongFramesCaptured > 1;
+                if (s.PauseRequested) s.Bar.ShowPaused(progress, canFinish);
+                else s.Bar.ShowScrolling(progress, canFinish);
             }
+        }
+
+        private void RequestLongFinish(CaptureSession s)
+        {
+            if (session != s || s.State != "long" || !s.LongStarted || s.LongWorkerDone || s.LongFramesCaptured <= 1) return;
+            s.FinishRequested = true;
+            s.ResumeEvent.Set();
+            if (s.Bar != null && !s.Bar.IsDisposed) s.Bar.ShowGenerating(LongEndReason.UserFinished, s.LongFramesCaptured, s.LongCapturedHeight);
         }
 
         private void RequestCancelLong(CaptureSession s)
         {
+            if (session != s || s.State != "long") return;
+            if (s.LongWorkerDone || !s.LongStarted || s.LongFramesCaptured <= 1)
+            {
+                s.CancelRequested = true;
+                s.ResumeEvent.Set();
+                if (s.LongWorkerDone || !s.LongStarted) CompleteCancel(s, true);
+                return;
+            }
+            if (s.CancelConfirmPending) return;
+            s.CancelConfirmPending = true;
+            s.PausedBeforeConfirm = s.PauseRequested;
+            s.PauseRequested = true;
+            s.ResumeEvent.Reset();
+            if (s.Bar != null && !s.Bar.IsDisposed) s.Bar.ShowCancelConfirm(s.LongFramesCaptured);
+        }
+
+        private void AbortCancelLong(CaptureSession s)
+        {
+            if (session != s || !s.CancelConfirmPending) return;
+            s.CancelConfirmPending = false;
+            bool wasPaused = s.PausedBeforeConfirm;
+            if (!wasPaused)
+            {
+                s.PauseRequested = false;
+                s.ResumeEvent.Set();
+            }
+            if (s.Bar != null && !s.Bar.IsDisposed)
+            {
+                string progress = CapturedProgress(s.LongFramesCaptured, s.LongCapturedHeight);
+                bool canFinish = s.LongFramesCaptured > 1;
+                if (wasPaused) s.Bar.ShowPaused(progress, canFinish);
+                else s.Bar.ShowScrolling(progress, canFinish);
+            }
+        }
+
+        private void ConfirmCancelLong(CaptureSession s)
+        {
             if (session != s) return;
+            s.CancelConfirmPending = false;
             s.CancelRequested = true;
             s.ResumeEvent.Set();
-            if (s.Bar != null && !s.Bar.IsDisposed) s.Bar.CloseSilently();
+            CloseLongBar(s);
+            if (s.LongWorkerDone || !s.LongStarted) CompleteCancel(s, true);
+        }
+
+        private void ReselectLong(CaptureSession s)
+        {
+            if (session != s || s.State != "long" || s.CancelConfirmPending) return;
+            if (s.LongStarted && !s.LongWorkerDone) return;
+            CloseLongBar(s);
+            if (s.LongInitial != null) { try { s.LongInitial.Dispose(); } catch { } s.LongInitial = null; }
+            s.LongStarted = false;
+            s.LongWorkerDone = false;
+            s.PauseRequested = false;
+            s.FinishRequested = false;
+            s.CancelConfirmPending = false;
+            s.LongFramesCaptured = 0;
+            s.LongCapturedHeight = 0;
+            s.State = "reselecting";
+            // Let the topmost card disappear and the desktop repaint before freezing the next frame.
+            ThreadPool.QueueUserWorkItem(delegate
+            {
+                Thread.Sleep(140);
+                PostToUi(delegate { ShowReselection(s); });
+            });
+        }
+
+        private void ShowReselection(CaptureSession s)
+        {
+            if (session != s || s.State != "reselecting") return;
+            if (s.CancelRequested) { CompleteCancel(s, false); return; }
+            Bitmap frozen;
+            try { frozen = ScreenCapturer.Capture(s.MonitorBounds); }
+            catch (CaptureFailure ex) { CompleteFailure(s, ex.Code, ex.Message, false, true); return; }
+            catch (Exception ex) { CompleteFailure(s, "CAPTURE_FAILED", ex.Message, false, true); return; }
+            if (session != s) { frozen.Dispose(); return; }
+            s.Frozen = frozen;
+            s.State = "selecting";
+            SelectionOverlayForm overlay = new SelectionOverlayForm(s.MonitorBounds, frozen, CaptureModes.Long,
+                delegate(string chosenMode, Rectangle localRect) { HandleSelectionConfirmed(s, chosenMode, localRect); },
+                delegate { HandleSelectionCancelled(s); });
+            s.Overlay = overlay;
+            overlay.Show();
+            overlay.Activate();
         }
 
         private void CancelSessionFromHost(CaptureSession s)
@@ -591,19 +735,67 @@ namespace DshScreenshot
             }
             else if (s.State == "long")
             {
-                if (s.Bar != null && !s.Bar.IsDisposed) s.Bar.CloseSilently();
-                // Worker observes CancelRequested and reports completion through FinishLongCancelled.
+                s.CancelConfirmPending = false;
+                CloseLongBar(s);
+                if (s.LongWorkerDone || !s.LongStarted) CompleteCancel(s, false);
+                // Otherwise the worker observes CancelRequested and finishes through FinishLongCancelled/FinishLongSuccess.
             }
             else CompleteCancel(s, false);
+        }
+
+        internal static int EstimateLongTileCount(int width, int height, ImageLimits budget, out bool splittable)
+        {
+            splittable = true;
+            if (width <= 0 || height <= 0 || width > budget.MaxDimension || (long)width > budget.MaxPixels) { splittable = false; return 0; }
+            int minHeight = Math.Min(32, height);
+            int initial = (int)Math.Min((long)height, Math.Min(budget.MaxPixels / width, (long)budget.MaxDimension));
+            if (initial < minHeight) { splittable = false; return 0; }
+            if (initial >= height) return 1;
+            int overlap = Math.Min(64, Math.Max(1, initial / 4));
+            int step = initial - overlap;
+            if (step <= 0) { splittable = false; return 0; }
+            int lastStart = height - initial;
+            int start = 0;
+            int count = 0;
+            while (true)
+            {
+                count++;
+                if (start >= lastStart) break;
+                start = Math.Min(start + step, lastStart);
+            }
+            return count;
+        }
+
+        private string BuildLongOversizeNotice(CaptureSession s, Bitmap baseBitmap, out string tooltip)
+        {
+            tooltip = null;
+            if (s.Mode != CaptureModes.Long) return null;
+            int width = baseBitmap.Width, height = baseBitmap.Height;
+            bool exceedsDimensions = width > limits.MaxDimension || (long)width * height > limits.MaxPixels;
+            if (!exceedsDimensions) return null;
+            bool splittable;
+            int tiles = EstimateLongTileCount(width, height, limits, out splittable);
+            string notice;
+            if (!splittable)
+                notice = T("长图超出单图上限，确认后可能只能保存完整原图。", "This long image exceeds the single-image limit; the original may only be saved to disk.");
+            else if (tiles > limits.MaxImagesPerMessage)
+                notice = T("长图预计需要 " + tiles + " 张分片，超过单条消息上限，可能只能保存原图。", "This long image needs about " + tiles + " tiles, above the per-message limit; it may only be saved to disk.");
+            else
+                notice = T("超长图：确认后保存完整原图，并分约 " + tiles + " 张添加。", "Oversized: on confirm the original is saved and about " + tiles + " tiles are attached.");
+            tooltip = notice + "\r\n" + T("完整原图保存目录：", "Full original save folder: ") + oversizedDir;
+            return notice;
         }
 
         private void OpenEditor(CaptureSession s, Bitmap baseBitmap, bool circle, string warning)
         {
             s.State = "editor";
             s.Warning = warning;
+            string longNotice = null, longNoticeTip = null;
+            if (s.Mode == CaptureModes.Long) longNotice = BuildLongOversizeNotice(s, baseBitmap, out longNoticeTip);
             AnnotationEditorForm editor = new AnnotationEditorForm(baseBitmap, circle, s.Mode, warning,
                 delegate { RestoreDshWindow(); },
-                delegate { if (NativeMethods.IsWindow(s.ForegroundBefore)) ForceForeground(s.ForegroundBefore); });
+                delegate { if (NativeMethods.IsWindow(s.ForegroundBefore)) ForceForeground(s.ForegroundBefore); },
+                longNotice, longNoticeTip);
             s.Editor = editor;
             DialogResult result;
             try { result = editor.ShowDialog(); }
@@ -636,30 +828,24 @@ namespace DshScreenshot
             LongCaptureAccumulator acc = null;
             try
             {
-                DateTime countdown = DateTime.UtcNow;
-                while ((DateTime.UtcNow - countdown).TotalMilliseconds < 2000)
-                {
-                    if (s.CancelRequested || s.FinishRequested) break;
-                    if (s.PauseRequested) { s.ResumeEvent.Wait(100); continue; }
-                    Thread.Sleep(35);
-                }
-                if (s.CancelRequested)
-                {
-                    initial.Dispose();
-                    PostToUi(delegate { FinishLongCancelled(s); });
-                    return;
-                }
-                PostToUi(delegate
-                {
-                    if (s.Bar != null && !s.Bar.IsDisposed)
-                    {
-                        s.Bar.UpdateCountdown(T("正在自动向下滚动并拼接…", "Scrolling and stitching…"));
-                        s.Bar.SetFinishEnabled(true);
-                    }
-                });
                 acc = new LongCaptureAccumulator(initial, limits);
-                bool overlaps = false;
-                try { ui.Invoke(new Action(delegate { overlaps = s.Bar != null && !s.Bar.IsDisposed && s.Bar.Bounds.IntersectsWith(region); })); } catch { }
+                bool barOverlaps = false, barExcluded = false;
+                try
+                {
+                    ui.Invoke(new Action(delegate
+                    {
+                        if (s.Bar != null && !s.Bar.IsDisposed)
+                        {
+                            barOverlaps = s.Bar.Bounds.IntersectsWith(region);
+                            barExcluded = s.Bar.ExcludedFromCapture;
+                        }
+                    }));
+                }
+                catch { }
+                // When the card cannot sit outside the selection, modern Windows can keep it
+                // visible but out of the captured pixels. Only fall back to hide/show on systems
+                // where that exclusion is unavailable.
+                bool hideForCapture = barOverlaps && !barExcluded;
                 IntPtr target = s.TargetWindow;
                 int cx = region.X + region.Width / 2;
                 int cy = region.Y + region.Height / 2;
@@ -667,6 +853,7 @@ namespace DshScreenshot
                 int delta = -120 * notch;
                 DateTime started = DateTime.UtcNow;
                 int noNew = 0;
+                const int stableNoNewLimit = 3;
                 bool limitWarning = false;
                 while (true)
                 {
@@ -674,7 +861,7 @@ namespace DshScreenshot
                     if (s.FinishRequested) break;
                     if (s.PauseRequested) { s.ResumeEvent.Wait(100); continue; }
                     if ((DateTime.UtcNow - started).TotalSeconds >= 120.0) { limitWarning = true; break; }
-                    if (overlaps)
+                    if (hideForCapture)
                     {
                         try { ui.Invoke(new Action(delegate { if (s.Bar != null && !s.Bar.IsDisposed) s.Bar.Hide(); })); } catch { }
                         Thread.Sleep(35);
@@ -689,7 +876,7 @@ namespace DshScreenshot
                     if (s.CancelRequested || s.FinishRequested) break;
                     Bitmap frame = null;
                     try { frame = ScreenCapturer.Capture(region); } catch { frame = null; }
-                    if (overlaps)
+                    if (hideForCapture)
                     {
                         PostToUi(delegate
                         {
@@ -701,8 +888,8 @@ namespace DshScreenshot
                     if (frame == null)
                     {
                         noNew++;
-                        if (noNew >= 2) break;
-                        Thread.Sleep(70);
+                        if (noNew >= stableNoNewLimit) break;
+                        Thread.Sleep(180);
                         continue;
                     }
                     int shift = acc.AddFrame(frame);
@@ -710,19 +897,25 @@ namespace DshScreenshot
                     if (shift > 0)
                     {
                         noNew = 0;
+                        int screens = acc.FramesAdded + 1;
                         int total = acc.TotalHeight;
-                        int max = acc.MaxHeight;
-                        string progress = T("已捕获高度：", "Captured height: ") + total + " px" + T("（安全上限 ", " (safety limit ") + max + " px)";
-                        PostToUi(delegate { if (s.Bar != null && !s.Bar.IsDisposed) s.Bar.UpdateProgress(progress); });
+                        s.LongFramesCaptured = screens;
+                        s.LongCapturedHeight = total;
+                        string progress = CapturedProgress(screens, total);
+                        PostToUi(delegate { if (s.Bar != null && !s.Bar.IsDisposed) s.Bar.UpdateProgress(progress, true); });
                     }
                     else
                     {
                         noNew++;
                         if (acc.LimitReached) { limitWarning = true; break; }
-                        if (noNew >= 2) break;
+                        if (noNew >= stableNoNewLimit) break;
+                        // Give lazy-loaded pages and smooth-scroll rendering a longer, progressive
+                        // grace period before deciding that the page has really reached the bottom.
+                        Thread.Sleep(220 + noNew * 120);
                     }
                     if (acc.LimitReached) { limitWarning = true; break; }
                 }
+                while (s.CancelConfirmPending && !s.CancelRequested) Thread.Sleep(50);
                 if (s.CancelRequested)
                 {
                     acc.Dispose(); initial.Dispose();
@@ -732,30 +925,40 @@ namespace DshScreenshot
                 if (acc.FramesAdded == 0)
                 {
                     acc.Dispose(); initial.Dispose();
-                    string msg = T("长截屏没有捕获到有效滚动，目标窗口可能不支持鼠标滚轮或已到底部。", "Scrolling capture saw no effective scroll. The target may not support the mouse wheel or may already be at the bottom.");
-                    PostToUi(delegate { FinishLongFailure(s, "LONG_NO_SCROLL", msg); });
+                    PostToUi(delegate { ShowLongProblem(s, "LONG_NO_SCROLL"); });
                     return;
                 }
+                bool limitEnded = limitWarning || acc.LimitReached;
+                bool userFinished = s.FinishRequested;
+                LongEndReason reason = limitEnded ? LongEndReason.LimitReached : (userFinished ? LongEndReason.UserFinished : LongEndReason.AutoBottom);
+                s.LongFramesCaptured = acc.FramesAdded + 1;
+                s.LongCapturedHeight = acc.TotalHeight;
+                LongEndReason visibleReason = reason;
+                PostToUi(delegate
+                {
+                    if (session == s && s.Bar != null && !s.Bar.IsDisposed) s.Bar.ShowGenerating(visibleReason, s.LongFramesCaptured, s.LongCapturedHeight);
+                });
                 Bitmap stitched = null;
                 try { stitched = acc.Compose(); }
-                catch (Exception ex)
+                catch
                 {
                     acc.Dispose(); initial.Dispose();
-                    string msg = T("长截屏拼接失败：", "Scrolling capture stitching failed: ") + ex.Message;
-                    PostToUi(delegate { FinishLongFailure(s, "LONG_STITCH_FAILED", msg); });
+                    PostToUi(delegate { ShowLongProblem(s, "LONG_STITCH_FAILED"); });
                     return;
                 }
                 acc.Dispose(); initial.Dispose();
-                string warning = (limitWarning || acc.LimitReached) ? T("已触发长截屏安全上限，已保留当前有效内容。", "Scrolling capture reached a safety limit; the valid content so far was kept.") : null;
+                string warning = limitEnded ? T("已达到单次长截屏上限，已保留当前有效内容。", "Scrolling capture reached its single-capture limit; the valid content so far was kept.") : null;
+                // Keep the generating state visible long enough to read before the editor opens.
+                Thread.Sleep(450);
                 Bitmap delivered = stitched;
                 PostToUi(delegate { FinishLongSuccess(s, delivered, warning); });
             }
-            catch (Exception ex)
+            catch
             {
                 try { if (acc != null) acc.Dispose(); } catch { }
                 try { initial.Dispose(); } catch { }
-                string msg = T("长截屏失败：", "Scrolling capture failed: ") + ex.Message;
-                PostToUi(delegate { FinishLongFailure(s, "LONG_STITCH_FAILED", msg); });
+                if (s.CancelRequested) PostToUi(delegate { FinishLongCancelled(s); });
+                else PostToUi(delegate { ShowLongProblem(s, "LONG_STITCH_FAILED"); });
             }
         }
 
@@ -770,21 +973,35 @@ namespace DshScreenshot
             CompleteCancel(s, true);
         }
 
-        private void FinishLongFailure(CaptureSession s, string code, string message)
+        private void ShowLongProblem(CaptureSession s, string code)
         {
             if (session != s) return;
-            CompleteFailure(s, code, message, false, true);
+            if (s.CancelRequested) { CompleteCancel(s, true); return; }
+            s.LongWorkerDone = true;
+            s.PauseRequested = false;
+            s.FinishRequested = false;
+            s.CancelConfirmPending = false;
+            s.ResumeEvent.Set();
+            string title, guidance;
+            if (code == "LONG_NO_SCROLL")
+            {
+                title = T("未检测到页面滚动", "No scrolling detected");
+                guidance = T("可能已到底部，或中心点不在可滚动区域。请重新框选可滚动的内容。", "The page may be at the bottom, or its center does not scroll. Select the scrollable area again.");
+            }
+            else
+            {
+                title = T("长图生成失败", "Could not build the long screenshot");
+                guidance = T("请重新框选后再试；若仍失败，可改用矩形截屏。", "Select the area again and retry; if it still fails, use rectangle capture.");
+            }
+            if (s.Bar != null && !s.Bar.IsDisposed) s.Bar.ShowError(title, guidance);
         }
 
         private void FinishLongSuccess(CaptureSession s, Bitmap stitched, string warning)
         {
             if (session != s) { stitched.Dispose(); return; }
             if (s.CancelRequested) { stitched.Dispose(); CompleteCancel(s, true); return; }
-            if (s.Bar != null)
-            {
-                LongControlsForm bar = s.Bar; s.Bar = null;
-                try { bar.CloseSilently(); bar.Dispose(); } catch { }
-            }
+            s.LongWorkerDone = true;
+            CloseLongBar(s);
             OpenEditor(s, stitched, false, warning);
         }
 
@@ -794,11 +1011,13 @@ namespace DshScreenshot
             s.CleanupDone = true;
             s.CancelRequested = true;
             s.FinishRequested = true;
+            s.CancelConfirmPending = false;
             s.ResumeEvent.Set();
             if (s.Overlay != null) { try { SelectionOverlayForm ov = s.Overlay; s.Overlay = null; ov.CloseSilently(); ov.Dispose(); } catch { } }
             if (s.Editor != null) { try { s.Editor.CancelSession(); } catch { } }
             if (s.Bar != null) { try { LongControlsForm bar = s.Bar; s.Bar = null; bar.CloseSilently(); bar.Dispose(); } catch { } }
             if (s.Frozen != null) { try { s.Frozen.Dispose(); } catch { } s.Frozen = null; }
+            if (s.LongInitial != null) { try { s.LongInitial.Dispose(); } catch { } s.LongInitial = null; }
             if (NativeMethods.IsWindow(s.ForegroundBefore)) { try { ForceForeground(s.ForegroundBefore); } catch { } }
             DeleteCaptureDir(s);
             if (session == s) session = null;
@@ -925,11 +1144,13 @@ namespace DshScreenshot
             if (s == null || s.CleanupDone) return;
             s.CleanupDone = true;
             s.CancelRequested = true;
+            s.CancelConfirmPending = false;
             s.ResumeEvent.Set();
             if (s.Overlay != null) { try { SelectionOverlayForm ov = s.Overlay; s.Overlay = null; ov.CloseSilently(); ov.Dispose(); } catch { } }
             if (s.Editor != null) { try { s.Editor.CancelSession(); } catch { } }
             if (s.Bar != null) { try { LongControlsForm bar = s.Bar; s.Bar = null; bar.CloseSilently(); bar.Dispose(); } catch { } }
             if (s.Frozen != null) { try { s.Frozen.Dispose(); } catch { } s.Frozen = null; }
+            if (s.LongInitial != null) { try { s.LongInitial.Dispose(); } catch { } s.LongInitial = null; }
             if (restoreDsh) RestoreDshWindow();
             else if (NativeMethods.IsWindow(s.ForegroundBefore)) { try { ForceForeground(s.ForegroundBefore); } catch { } }
             if (deleteDir) DeleteCaptureDir(s);

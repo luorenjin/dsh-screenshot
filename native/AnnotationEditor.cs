@@ -24,6 +24,11 @@ namespace DshScreenshot
         public static readonly Color PrimaryBorder = Color.FromArgb(88, 166, 232);
         public static readonly Color TextPrimary = Color.FromArgb(232, 235, 240);
         public static readonly Color TextSecondary = Color.FromArgb(174, 182, 196);
+        public static readonly Color Success = Color.FromArgb(89, 201, 152);
+        public static readonly Color Warning = Color.FromArgb(244, 190, 88);
+        public static readonly Color Danger = Color.FromArgb(178, 58, 62);
+        public static readonly Color DangerHover = Color.FromArgb(201, 72, 76);
+        public static readonly Color DangerBorder = Color.FromArgb(236, 130, 132);
     }
 
     public enum EditorTool { Select, Text, Rectangle, Ellipse, Arrow, Pen, Mosaic, Blur, Number }
@@ -56,6 +61,10 @@ namespace DshScreenshot
         private bool fitWidth;
         private float offsetX, offsetY;
         private float originX, originY;
+        private float maxOffsetY;
+        private int availableViewH;
+        private int layoutViewW;
+        private int bottomReserve;
         private bool syncingScrollbars;
         private TextBox editBox;
         private Annotation editingOriginal;
@@ -195,24 +204,71 @@ namespace DshScreenshot
             owner.UpdateActionState();
         }
 
+        public void SetBottomReserve(int pixels)
+        {
+            int next = Math.Max(0, pixels);
+            if (bottomReserve == next) return;
+            bottomReserve = next;
+            UpdateLayout();
+            Invalidate();
+        }
+
+        public void GetViewportMetrics(out float top, out float visible, out float total)
+        {
+            UpdateLayout();
+            top = offsetY;
+            visible = Math.Min((float)baseImage.Height, (float)availableViewH / zoom);
+            total = baseImage.Height;
+        }
+
+        public void ScrollToFraction(float fraction)
+        {
+            CommitTextEditing();
+            UpdateLayout();
+            float f = Math.Max(0f, Math.Min(1f, fraction));
+            offsetY = maxOffsetY * f;
+            UpdateLayout();
+            Invalidate();
+            owner.UpdateActionState();
+        }
+
+        public void ScrollToStart() { ScrollToFraction(0f); }
+        public void ScrollToEnd() { ScrollToFraction(1f); }
+
+        public void ScrollByViewport(float viewportFraction)
+        {
+            CommitTextEditing();
+            UpdateLayout();
+            float delta = viewportFraction * (float)availableViewH / zoom;
+            offsetY = Math.Max(0f, Math.Min(maxOffsetY, offsetY + delta));
+            UpdateLayout();
+            Invalidate();
+            owner.UpdateActionState();
+        }
+
         public void UpdateLayout()
         {
             int viewW = Math.Max(1, this.ClientSize.Width - (vbar.Visible ? vbar.Width : 0));
-            int viewH = Math.Max(1, this.ClientSize.Height - (hbar.Visible ? hbar.Height : 0));
+            int rawViewH = Math.Max(1, this.ClientSize.Height - (hbar.Visible ? hbar.Height : 0));
             if (fitWidth)
             {
                 zoom = Math.Max(0.05f, Math.Min(1f, (float)viewW / (float)Math.Max(1, baseImage.Width)));
             }
             float scaledW = baseImage.Width * zoom;
             float scaledH = baseImage.Height * zoom;
-            vbar.Visible = scaledH > viewH + 0.5f;
+            int reserved = Math.Max(0, Math.Min(Math.Max(0, rawViewH - 80), bottomReserve));
+            vbar.Visible = scaledH > (rawViewH - reserved) + 0.5f;
             hbar.Visible = scaledW > viewW + 0.5f;
             viewW = Math.Max(1, this.ClientSize.Width - (vbar.Visible ? vbar.Width : 0));
-            viewH = Math.Max(1, this.ClientSize.Height - (hbar.Visible ? hbar.Height : 0));
+            rawViewH = Math.Max(1, this.ClientSize.Height - (hbar.Visible ? hbar.Height : 0));
+            reserved = Math.Max(0, Math.Min(Math.Max(0, rawViewH - 80), bottomReserve));
+            int viewH = Math.Max(1, rawViewH - reserved);
             float maxOffsetX = Math.Max(0f, baseImage.Width - viewW / zoom);
-            float maxOffsetY = Math.Max(0f, baseImage.Height - viewH / zoom);
+            maxOffsetY = Math.Max(0f, baseImage.Height - (float)viewH / zoom);
             offsetX = Math.Max(0f, Math.Min(maxOffsetX, offsetX));
             offsetY = Math.Max(0f, Math.Min(maxOffsetY, offsetY));
+            availableViewH = viewH;
+            layoutViewW = viewW;
             syncingScrollbars = true;
             vbar.Minimum = 0;
             vbar.Maximum = (int)Math.Ceiling(maxOffsetY) + (int)Math.Ceiling(viewH / zoom);
@@ -227,7 +283,7 @@ namespace DshScreenshot
             syncingScrollbars = false;
             if (scaledW <= viewW) originX = (viewW - scaledW) / 2f;
             else originX = -offsetX * zoom;
-            if (scaledH <= viewH) originY = (viewH - scaledH) / 2f;
+            if (scaledH <= viewH) originY = reserved + (viewH - scaledH) / 2f;
             else originY = -offsetY * zoom;
             if (editBox != null) PositionEditBox();
         }
@@ -343,7 +399,7 @@ namespace DshScreenshot
                 BeginTextEdit(selectedIndex);
         }
 
-        public void HandleWheel(int delta, Keys modifiers)
+        public void HandleWheel(int delta, Keys modifiers, Point anchor)
         {
             if (editBox != null) CommitTextEditing();
             UpdateLayout();
@@ -354,12 +410,21 @@ namespace DshScreenshot
             }
             else if ((modifiers & Keys.Control) == Keys.Control)
             {
+                float anchorX = Math.Max(0f, Math.Min((float)layoutViewW, anchor.X));
+                float anchorY = Math.Max(0f, Math.Min((float)availableViewH, anchor.Y));
+                float oldZoom = zoom;
+                float imageX = (anchorX - originX) / oldZoom;
+                float imageY = (anchorY - originY) / oldZoom;
                 fitWidth = false;
                 zoom = Math.Max(0.1f, Math.Min(4f, zoom * (delta > 0 ? 1.1f : 0.9f)));
+                UpdateLayout();
+                if (baseImage.Width * zoom > layoutViewW) offsetX = imageX - anchorX / zoom;
+                if (baseImage.Height * zoom > availableViewH) offsetY = imageY - anchorY / zoom;
             }
             else offsetY += step;
             UpdateLayout();
             Invalidate();
+            owner.UpdateActionState();
         }
 
         protected override void OnMouseDown(MouseEventArgs e)
@@ -762,6 +827,7 @@ namespace DshScreenshot
                     g.DrawRectangle(selPen, topLeft.X - 2, topLeft.Y - 2, b.Width * zoom + 4, b.Height * zoom + 4);
                 }
             }
+            owner.RefreshLongNavigator();
         }
 
         public Bitmap BuildFinal(out string errorCode, out string errorMessage)
@@ -898,6 +964,170 @@ namespace DshScreenshot
         }
     }
 
+    /// <summary>
+    /// Compact overview rail for long screenshots. The shaded window is draggable and keyboard
+    /// operable so the full stitched image can be inspected without hunting with the scrollbar.
+    /// </summary>
+    public sealed class LongNavigator : Control
+    {
+        private readonly EditorCanvas canvas;
+        private readonly Bitmap thumbnail;
+        private readonly float uiScale;
+        private bool dragging;
+        private RectangleF thumbRect;
+        private float knobHeight;
+
+        public LongNavigator(EditorCanvas canvas, Bitmap source, float uiScale, bool chinese)
+        {
+            this.canvas = canvas;
+            this.uiScale = uiScale;
+            this.SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.Selectable | ControlStyles.ResizeRedraw, true);
+            this.BackColor = UiPalette.Surface;
+            this.TabStop = true;
+            this.Cursor = Cursors.Hand;
+            this.AccessibleRole = AccessibleRole.Slider;
+            this.AccessibleName = chinese ? "长图缩略导航" : "Long screenshot overview";
+            this.AccessibleDescription = chinese ? "拖动阴影窗口或使用方向键查看长图任意位置" : "Drag the shaded window or use arrow keys to move through the long screenshot";
+            int maxThumbW = Math.Max(24, (int)(54 * uiScale));
+            int maxThumbH = Math.Max(240, (int)(900 * uiScale));
+            double ratio = Math.Min((double)maxThumbW / Math.Max(1, source.Width), (double)maxThumbH / Math.Max(1, source.Height));
+            if (ratio > 1.0) ratio = 1.0;
+            int tw = Math.Max(1, (int)Math.Round(source.Width * ratio));
+            int th = Math.Max(1, (int)Math.Round(source.Height * ratio));
+            thumbnail = new Bitmap(tw, th, PixelFormat.Format32bppArgb);
+            using (Graphics g = Graphics.FromImage(thumbnail))
+            {
+                g.CompositingMode = CompositingMode.SourceCopy;
+                g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+                g.PixelOffsetMode = PixelOffsetMode.HighQuality;
+                g.DrawImage(source, new Rectangle(0, 0, tw, th), new Rectangle(0, 0, source.Width, source.Height), GraphicsUnit.Pixel);
+            }
+        }
+
+        private static GraphicsPath RoundRect(Rectangle bounds, int radius)
+        {
+            GraphicsPath path = new GraphicsPath();
+            int d = Math.Max(2, radius * 2);
+            if (bounds.Width <= 0 || bounds.Height <= 0) return path;
+            d = Math.Min(d, Math.Min(bounds.Width, bounds.Height));
+            path.AddArc(bounds.X, bounds.Y, d, d, 180, 90);
+            path.AddArc(bounds.Right - d, bounds.Y, d, d, 270, 90);
+            path.AddArc(bounds.Right - d, bounds.Bottom - d, d, d, 0, 90);
+            path.AddArc(bounds.X, bounds.Bottom - d, d, d, 90, 90);
+            path.CloseFigure();
+            return path;
+        }
+
+        protected override void OnPaint(PaintEventArgs e)
+        {
+            base.OnPaint(e);
+            Graphics g = e.Graphics;
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            int radius = Math.Max(6, (int)(12 * uiScale));
+            using (GraphicsPath path = RoundRect(new Rectangle(0, 0, Math.Max(1, this.Width - 1), Math.Max(1, this.Height - 1)), radius))
+            using (SolidBrush background = new SolidBrush(UiPalette.Surface))
+            using (Pen border = new Pen(Focused ? UiPalette.PrimaryBorder : UiPalette.SurfaceBorder, Focused ? 1.6f : 1f))
+            {
+                g.FillPath(background, path);
+                g.DrawPath(border, path);
+            }
+            if (thumbnail == null) return;
+            int pad = Math.Max(6, (int)(9 * uiScale));
+            Rectangle area = new Rectangle(pad, pad, Math.Max(1, this.Width - pad * 2), Math.Max(1, this.Height - pad * 2));
+            float fit = Math.Min((float)area.Width / thumbnail.Width, (float)area.Height / thumbnail.Height);
+            float dw = Math.Max(1f, thumbnail.Width * fit);
+            float dh = Math.Max(1f, thumbnail.Height * fit);
+            float dx = area.Left + (area.Width - dw) / 2f;
+            float dy = area.Top + (area.Height - dh) / 2f;
+            thumbRect = new RectangleF(dx, dy, dw, dh);
+            g.InterpolationMode = InterpolationMode.HighQualityBicubic;
+            g.PixelOffsetMode = PixelOffsetMode.Half;
+            g.DrawImage(thumbnail, thumbRect);
+            float top, visible, total;
+            canvas.GetViewportMetrics(out top, out visible, out total);
+            if (total <= 0f) return;
+            float ratio = Math.Max(0.001f, Math.Min(1f, visible / total));
+            knobHeight = Math.Min(dh, Math.Max((float)(16 * uiScale), dh * ratio));
+            float travel = Math.Max(0f, total - visible);
+            float topRatio = travel > 0f ? Math.Max(0f, Math.Min(1f, top / travel)) : 0f;
+            float knobY = dy + (dh - knobHeight) * topRatio;
+            RectangleF knob = new RectangleF(dx - 1f, knobY, dw + 2f, knobHeight);
+            using (SolidBrush fill = new SolidBrush(Color.FromArgb(76, 88, 166, 232)))
+            using (Pen outline = new Pen(UiPalette.PrimaryBorder, Math.Max(1.5f, 1.7f * uiScale)))
+            {
+                g.FillRectangle(fill, knob);
+                g.DrawRectangle(outline, knob.X, knob.Y, knob.Width, knob.Height);
+            }
+            if (Focused) ControlPaint.DrawFocusRectangle(g, new Rectangle(2, 2, Math.Max(1, this.Width - 5), Math.Max(1, this.Height - 5)), UiPalette.TextPrimary, UiPalette.Surface);
+        }
+
+        private void ScrollFromPointer(int y)
+        {
+            if (thumbRect.Height <= 0f) return;
+            float travel = Math.Max(1f, thumbRect.Height - knobHeight);
+            float fraction = (y - knobHeight / 2f - thumbRect.Top) / travel;
+            canvas.ScrollToFraction(fraction);
+            this.Invalidate();
+        }
+
+        protected override void OnMouseDown(MouseEventArgs e)
+        {
+            base.OnMouseDown(e);
+            if (e.Button != MouseButtons.Left) return;
+            dragging = true;
+            this.Focus();
+            this.Capture = true;
+            ScrollFromPointer(e.Y);
+        }
+
+        protected override void OnMouseMove(MouseEventArgs e)
+        {
+            base.OnMouseMove(e);
+            if (dragging) ScrollFromPointer(e.Y);
+        }
+
+        protected override void OnMouseUp(MouseEventArgs e)
+        {
+            base.OnMouseUp(e);
+            if (e.Button == MouseButtons.Left) { dragging = false; this.Capture = false; }
+        }
+
+        protected override void OnMouseWheel(MouseEventArgs e)
+        {
+            base.OnMouseWheel(e);
+            canvas.ScrollByViewport(-(e.Delta / 120f) * 0.2f);
+            this.Invalidate();
+        }
+
+        protected override bool IsInputKey(Keys keyData)
+        {
+            Keys code = keyData & Keys.KeyCode;
+            if (code == Keys.Up || code == Keys.Down || code == Keys.PageUp || code == Keys.PageDown || code == Keys.Home || code == Keys.End) return true;
+            return base.IsInputKey(keyData);
+        }
+
+        protected override void OnKeyDown(KeyEventArgs e)
+        {
+            base.OnKeyDown(e);
+            if (e.KeyCode == Keys.Home) { canvas.ScrollToStart(); e.Handled = true; }
+            else if (e.KeyCode == Keys.End) { canvas.ScrollToEnd(); e.Handled = true; }
+            else if (e.KeyCode == Keys.PageUp) { canvas.ScrollByViewport(-0.9f); e.Handled = true; }
+            else if (e.KeyCode == Keys.PageDown) { canvas.ScrollByViewport(0.9f); e.Handled = true; }
+            else if (e.KeyCode == Keys.Up) { canvas.ScrollByViewport(-0.15f); e.Handled = true; }
+            else if (e.KeyCode == Keys.Down) { canvas.ScrollByViewport(0.15f); e.Handled = true; }
+            if (e.Handled) this.Invalidate();
+        }
+
+        protected override void OnGotFocus(EventArgs e) { base.OnGotFocus(e); this.Invalidate(); }
+        protected override void OnLostFocus(EventArgs e) { base.OnLostFocus(e); this.Invalidate(); }
+
+        protected override void Dispose(bool disposing)
+        {
+            if (disposing) { try { thumbnail.Dispose(); } catch { } }
+            base.Dispose(disposing);
+        }
+    }
+
     public sealed class AnnotationEditorForm : Form
     {
         private readonly EditorCanvas canvas;
@@ -917,8 +1147,11 @@ namespace DshScreenshot
         private readonly Button zoom100Button;
         private readonly Label statusLabel;
         private readonly string initialWarning;
+        private readonly string longNotice;
+        private readonly string longNoticeTooltip;
         private readonly float uiScale;
         private readonly RoundedPanel dockSurface;
+        private LongNavigator longNavigator;
         private readonly CenteredFlowPanel row1;
         private readonly CenteredFlowPanel row2;
         private readonly System.Windows.Forms.Timer dockTimer;
@@ -934,19 +1167,27 @@ namespace DshScreenshot
         private bool closingInternally;
         internal Rectangle DockBoundsForTest { get { return dockSurface.Bounds; } }
         internal RectangleF ImageBoundsForTest { get { return canvas.GetImageDisplayBounds(); } }
+        internal Rectangle NavigatorBoundsForTest { get { return longNavigator == null ? Rectangle.Empty : longNavigator.Bounds; } }
+        internal bool NavigatorVisibleForTest { get { return longNavigator != null && longNavigator.Visible; } }
+        internal string StatusTextForTest { get { return statusLabel.Text; } }
+        internal string StatusTooltipForTest { get { return toolTip.GetToolTip(statusLabel); } }
         internal int Row1HeightForTest { get { return row1.Height; } }
         internal int Row2HeightForTest { get { return row2.Height; } }
         internal float UiScaleForTest { get { return uiScale; } }
         internal void LayoutDockForTest() { LayoutAndPositionDock(); }
+        internal void ScrollCanvasToEndForTest() { canvas.ScrollToEnd(); }
+        internal void ScrollCanvasToStartForTest() { canvas.ScrollToStart(); }
         internal void ConfirmForTest() { Confirm(); }
         internal void CancelForTest() { CancelSession(); }
 
-        public AnnotationEditorForm(Bitmap baseImage, bool isCircle, string captureMode, string warning, Action onBeforeConfirm, Action onBeforeCancel)
+        public AnnotationEditorForm(Bitmap baseImage, bool isCircle, string captureMode, string warning, Action onBeforeConfirm, Action onBeforeCancel, string longNoticeText = null, string longNoticeTip = null)
         {
             baseBitmap = baseImage;
             circle = isCircle;
             mode = captureMode;
             initialWarning = warning;
+            longNotice = longNoticeText;
+            longNoticeTooltip = longNoticeTip;
             beforeConfirm = onBeforeConfirm;
             beforeCancel = onBeforeCancel;
             float dpiScale = 1f;
@@ -975,6 +1216,14 @@ namespace DshScreenshot
             dockSurface.Visible = false;
             this.Controls.Add(dockSurface);
             dockSurface.BringToFront();
+            if (mode == CaptureModes.Long)
+            {
+                longNavigator = new LongNavigator(canvas, baseBitmap, uiScale, chinese);
+                this.Controls.Add(longNavigator);
+                longNavigator.BringToFront();
+                dockSurface.BringToFront();
+                toolTip.SetToolTip(longNavigator, T("长图缩略导航：拖动阴影窗口快速定位，方向键微调，Home/End 到首尾", "Long screenshot overview: drag the shaded window to jump, arrow keys to fine-tune, Home/End for start/end"));
+            }
             row1 = new CenteredFlowPanel();
             row1.Size = new Size((int)(900 * uiScale), (int)(40 * uiScale));
             row1.BackColor = Color.Transparent;
@@ -1186,6 +1435,36 @@ namespace DshScreenshot
             y = Math.Max(outerMargin, Math.Min(formH - surfaceH - outerMargin, y));
             if (dockSurface.Location.X != x || dockSurface.Location.Y != y)
                 dockSurface.Location = new Point(x, y);
+            if (mode == CaptureModes.Long)
+            {
+                int reserve = Math.Max(0, formH - dockSurface.Top + Math.Max(6, (int)(10 * uiScale)));
+                canvas.SetBottomReserve(reserve);
+                LayoutLongNavigator(formW, formH, outerMargin);
+            }
+            else canvas.SetBottomReserve(0);
+        }
+
+        private void LayoutLongNavigator(int formW, int formH, int outerMargin)
+        {
+            if (longNavigator == null || longNavigator.IsDisposed) return;
+            int navW = Math.Max(56, (int)(78 * uiScale));
+            int navX = formW - navW - SystemInformation.VerticalScrollBarWidth - Math.Max(8, (int)(12 * uiScale));
+            if (navX < outerMargin) navX = outerMargin;
+            int navY = Math.Max(8, (int)(18 * uiScale));
+            int gap = Math.Max(8, (int)(12 * uiScale));
+            int bottom = formH - navY;
+            if (dockSurface.Visible) bottom = Math.Min(bottom, dockSurface.Top - gap);
+            int navH = Math.Max((int)(120 * uiScale), bottom - navY);
+            if (navY + navH > formH - 4) navH = Math.Max(96, formH - navY - 4);
+            Rectangle target = new Rectangle(navX, navY, navW, navH);
+            if (longNavigator.Bounds != target) longNavigator.Bounds = target;
+            if (!longNavigator.Visible) longNavigator.Visible = true;
+            longNavigator.Invalidate();
+        }
+
+        public void RefreshLongNavigator()
+        {
+            if (longNavigator != null && !longNavigator.IsDisposed && longNavigator.Visible) longNavigator.Invalidate();
         }
 
         private Label MakeLabel(string text)
@@ -1276,16 +1555,33 @@ namespace DshScreenshot
             undoButton.Enabled = canvas.CanUndo;
             redoButton.Enabled = canvas.CanRedo;
             clearButton.Enabled = canvas.CanClear;
-            if (String.IsNullOrEmpty(initialWarning) || canvas.CanUndo)
+            string notice = null;
+            string noticeTip = null;
+            if (!String.IsNullOrEmpty(initialWarning))
             {
-                statusLabel.Text = baseBitmap.Width + "×" + baseBitmap.Height + "  ·  " + (int)Math.Round(canvas.Zoom * 100) + "%";
+                notice = initialWarning;
+                noticeTip = initialWarning;
+            }
+            if (!String.IsNullOrEmpty(longNotice))
+            {
+                if (notice == null) notice = longNotice;
+                noticeTip = String.IsNullOrEmpty(noticeTip) ? (longNoticeTooltip ?? longNotice) : (noticeTip + "\r\n" + (longNoticeTooltip ?? longNotice));
+            }
+            if (notice != null)
+            {
+                statusLabel.Text = notice;
+                statusLabel.ForeColor = UiPalette.Warning;
+                this.toolTip.SetToolTip(statusLabel, noticeTip ?? notice);
+                return;
+            }
+            string scaleText = (int)Math.Round(canvas.Zoom * 100) + "%";
+            if (mode == CaptureModes.Long) statusLabel.Text = T("长图 ", "Long ") + baseBitmap.Width + "×" + baseBitmap.Height + "  ·  " + scaleText;
+            else statusLabel.Text = baseBitmap.Width + "×" + baseBitmap.Height + "  ·  " + scaleText;
+            statusLabel.ForeColor = UiPalette.TextSecondary;
+            if (mode == CaptureModes.Long)
+                this.toolTip.SetToolTip(statusLabel, T("Ctrl+滚轮 缩放 · Home/End 长图首尾 · Ctrl+Z 撤销 · Esc 取消", "Ctrl+wheel zoom · Home/End jump to start/end · Ctrl+Z undo · Esc cancel"));
+            else
                 this.toolTip.SetToolTip(statusLabel, T("Ctrl+Z 撤销 · Ctrl+Y / Ctrl+Shift+Z 重做 · Esc 取消 · Delete 删除选中", "Ctrl+Z undo · Ctrl+Y / Ctrl+Shift+Z redo · Esc cancel · Delete removes the selected item"));
-            }
-            else if (!String.IsNullOrEmpty(initialWarning))
-            {
-                statusLabel.Text = initialWarning;
-                this.toolTip.SetToolTip(statusLabel, initialWarning);
-            }
         }
 
         private void SaveAs()
@@ -1376,6 +1672,16 @@ namespace DshScreenshot
                 canvas.Redo();
                 return true;
             }
+            if (mode == CaptureModes.Long && canvas.Focused && keyData == Keys.Home)
+            {
+                canvas.ScrollToStart();
+                return true;
+            }
+            if (mode == CaptureModes.Long && canvas.Focused && keyData == Keys.End)
+            {
+                canvas.ScrollToEnd();
+                return true;
+            }
             if (keyData == Keys.Delete || keyData == Keys.Back)
             {
                 if (canvas.Focused)
@@ -1400,7 +1706,7 @@ namespace DshScreenshot
         protected override void OnMouseWheel(MouseEventArgs e)
         {
             base.OnMouseWheel(e);
-            canvas.HandleWheel(e.Delta, ModifierKeys);
+            canvas.HandleWheel(e.Delta, ModifierKeys, e.Location);
         }
 
         protected override void Dispose(bool disposing)
