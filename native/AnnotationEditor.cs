@@ -1171,6 +1171,7 @@ namespace DshScreenshot
         internal bool NavigatorVisibleForTest { get { return longNavigator != null && longNavigator.Visible; } }
         internal string StatusTextForTest { get { return statusLabel.Text; } }
         internal string StatusTooltipForTest { get { return toolTip.GetToolTip(statusLabel); } }
+        internal string ToolButtonTextForTest(EditorTool tool) { Button button; return toolButtons.TryGetValue(tool, out button) ? button.Text : null; }
         internal int Row1HeightForTest { get { return row1.Height; } }
         internal int Row2HeightForTest { get { return row2.Height; } }
         internal float UiScaleForTest { get { return uiScale; } }
@@ -1233,7 +1234,7 @@ namespace DshScreenshot
             row2.BackColor = Color.Transparent;
             dockSurface.Controls.Add(row2);
 
-            AddTool(row1, EditorTool.Select, "↖", T("选择/移动：选择文字或序号，拖动移动，双击文字编辑，Delete 删除", "Select/move: pick text or a number, drag to move, double-click text to edit, Delete removes"));
+            AddTool(row1, EditorTool.Select, T("选择", "Select"), T("选择/移动（不是画箭头）：选择已有文字或序号，拖动移动，双击文字编辑，Delete 删除；画箭头请用右侧的 ↗ 工具", "Select/move (not an arrow tool): pick existing text or a number, drag to move, double-click text to edit, Delete removes; use the ↗ tool to draw an arrow"));
             AddTool(row1, EditorTool.Text, "T", T("文字：点击放置文本框；支持中文输入、换行和粘贴纯文本", "Text: click to place a text box; supports IME, new lines, and plain-text paste"));
             AddTool(row1, EditorTool.Rectangle, "▭", T("矩形", "Rectangle"));
             AddTool(row1, EditorTool.Ellipse, "○", T("椭圆", "Ellipse"));
@@ -1511,6 +1512,14 @@ namespace DshScreenshot
             b.FlatAppearance.MouseOverBackColor = UiPalette.ControlHover;
             b.FlatAppearance.BorderSize = 1;
             b.Font = new Font("Segoe UI Symbol", 15f * uiScale, FontStyle.Bold, GraphicsUnit.Pixel);
+            if (tool == EditorTool.Select)
+            {
+                // The old "↖" looked like an arrow-drawing tool and was mistaken for a broken arrow.
+                // Use an explicit text label instead; this tool only selects/moves existing annotations.
+                b.Font = new Font("Microsoft YaHei UI", 12f * uiScale, FontStyle.Bold, GraphicsUnit.Pixel);
+                Size measured = TextRenderer.MeasureText(glyph, b.Font);
+                b.Width = Math.Max((int)(38 * uiScale), measured.Width + (int)(14 * uiScale));
+            }
             b.TabStop = true;
             b.UseVisualStyleBackColor = false;
             toolTip.SetToolTip(b, tip);

@@ -1,6 +1,6 @@
 # dsh-screenshot verification record
 
-Date: 2026-12-17 (Asia/Shanghai); renamed and re-verified 2026-12-18; long-capture UX v1.1, manual up/down v1.2, layout hotfix v1.2.1, live preview v1.3 and reverse-scroll dedupe v1.4 implemented and automated checks passed 2026-12-18 (Asia/Shanghai)  
+Date: 2026-12-17 (Asia/Shanghai); renamed and re-verified 2026-12-18; long-capture UX v1.1, manual up/down v1.2, layout hotfix v1.2.1, live preview v1.3, reverse-scroll dedupe v1.4 and select-tool label clarification v1.5 implemented and automated checks passed 2026-12-18 (Asia/Shanghai)  
 Runtime: DeepSeek Harness Desktop `0.3.0-rc.3`, Windows x64, profile `desktop`  
 Bundle: `@luorenjin/dsh-screenshot@0.1.0`
 
@@ -16,7 +16,7 @@ Bundle: `@luorenjin/dsh-screenshot@0.1.0`
 | `node test/native/helper-protocol.mjs` | passed | real compiled helper: ready, invalid hotkey rejected, hotkey switch, invalid network folder rejected, shutdown exits, re-registering same combination after shutdown proves release |
 | Native helper window audit (`node test/native/helper-window-audit.mjs`) | passed | ready helper process has `MainWindowHandle=0` and empty title; no accidental blank message-pump window |
 
-Build: `npm run build` succeeds. Native compiler: .NET Framework 4.x `csc.exe` (C# 5), one unsigned WinForms/GDI+ exe (177,152 bytes after v1.4).
+Build: `npm run build` succeeds. Native compiler: .NET Framework 4.x `csc.exe` (C# 5), one unsigned WinForms/GDI+ exe (178,176 bytes after v1.5).
 
 ## Live runtime evidence
 
@@ -267,3 +267,13 @@ User reported that reverse (upward) mouse-wheel scrolling in manual mode kept ap
 ### v1.4 not yet visually verified
 
 - Actual mouse-wheel reverse interaction in the live DSH window, calibration with natural/inverted scrolling, scrollbar/keyboard fallback, ambiguous warning visuals and finish warning toast were exercised by native/protocol state tests and a real-screenshot accumulator probe only; CUA access to DSH still times out. Temporary probe files were removed.
+
+## Ninth round: select-tool label clarification v1.5
+
+User asked whether the first toolbar “↖” button was a broken arrow tool and whether it duplicated the “↗” arrow tool. Source inspection: `EditorTool.Select` was rendered as the glyph “↖” with the tooltip “选择/移动…”; it is the default active tool used to select an existing text/number annotation and drag/edit/delete it. It never draws on blank canvas. `EditorTool.Arrow` rendered as “↗” is the real arrow-shape annotation tool. The glyphs were easy to confuse, so the select tool was changed from an arrow glyph to an explicit text label.
+
+- `native/AnnotationEditor.cs`: first toolbar button now reads **选择** (zh) / **Select** (en); label uses YaHei UI bold and width is measured to fit (`TextRenderer.MeasureText + 14px`). Tooltip now starts “选择/移动（不是画箭头）…” and points to the right-side `↗` tool for drawing arrows. Arrow tool text remains “↗”. No drawing behavior changed.
+- Regression selftest added: `--layout-selftest` check `editor_select_tool_label_is_distinct_from_arrow_tool` reads the actual button texts (`select='选择'`, `arrow='↗'`). Layout check count = 13/13 (previously 12).
+- Docs updated: README editor bullet explains select/move vs arrow; DESIGN section 3 names the select tool with text label. 
+- Final build: native exe 178,176 bytes SHA-256 `ABCB50A9DAFF4865E1678DCAFD1AF445088AF04161386516E8649EDDFCECAB50`; JS 24/24, native 32/32, layout 13/13. Focus selftest passed 2/2 on rerun after one transient desktop-focus failure while other apps were active.
+- Live helper after disable/re-enable: PID 20568 (parent 16940), responding, `MainWindowHandle=0`, empty title, hash matches workspace. `include:dsh-screenshot` active.

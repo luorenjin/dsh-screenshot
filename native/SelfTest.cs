@@ -554,6 +554,9 @@ namespace DshScreenshot
                     bool centered = Math.Abs((dock.Left + dock.Width / 2) - (formW / 2)) <= 2;
                     bool inside = dock.Left >= 0 && dock.Right <= formW && dock.Bottom <= form.ClientSize.Height;
                     AddCheck(report, "dock_directly_below_centered_under_rectangle", below && centered && inside, "imageBottom=" + image.Bottom + " dock=" + dock + " formW=" + formW);
+                    string selectLabel = form.ToolButtonTextForTest(EditorTool.Select), arrowLabel = form.ToolButtonTextForTest(EditorTool.Arrow);
+                    bool labelsDistinct = (selectLabel == "选择" || selectLabel == "Select") && arrowLabel == "↗" && selectLabel != arrowLabel;
+                    AddCheck(report, "editor_select_tool_label_is_distinct_from_arrow_tool", labelsDistinct, "select='" + selectLabel + "' arrow='" + arrowLabel + "'");
                     form.Close();
                     Application.DoEvents();
                 }
